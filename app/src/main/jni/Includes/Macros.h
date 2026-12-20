@@ -4,6 +4,9 @@
 
 #if defined(__aarch64__) //Compile for arm64 lib only
 #include <And64InlineHook/And64InlineHook.hpp>
+#include <sys/mman.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 #else //Compile for armv7 lib only. Do not worry about greyed out highlighting code, it still works
 #include <Substrate/SubstrateHook.h>
@@ -11,10 +14,60 @@
 
 #endif
 
+#if defined(__aarch64__)
+static void *hanz_near_page = NULL;
+static size_t hanz_near_used = 0;
+
+static void *hanz_alloc_near(void *target_ptr) {
+    if (hanz_near_page != NULL) {
+        if (hanz_near_used + 16 > 4096) return NULL;
+        long long diff = (long long) ((uintptr_t) hanz_near_page + hanz_near_used) - (long long) (uintptr_t) target_ptr;
+        if (diff > -0x7000000LL && diff < 0x7000000LL) {
+            void *stub = (char *) hanz_near_page + hanz_near_used;
+            hanz_near_used += 16;
+            return stub;
+        }
+        return NULL;
+    }
+
+    uintptr_t target = (uintptr_t) target_ptr;
+    uintptr_t base = target & ~(uintptr_t) 0xFFF;
+    for (int i = 1; i <= 112; i++) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            uintptr_t hint = base + (uintptr_t) (sign * i) * 0x100000ULL;
+            void *p = mmap((void *) hint, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (p == MAP_FAILED) continue;
+            long long diff = (long long) (uintptr_t) p - (long long) target;
+            if (diff > -0x7000000LL && diff < 0x7000000LL) {
+                hanz_near_page = p;
+                hanz_near_used = 16;
+                return p;
+            }
+            munmap(p, 4096);
+        }
+    }
+    return NULL;
+}
+
+static void *hanz_make_stub(void *target, void *replace) {
+    if (((uintptr_t) target & 3u) != 0) return NULL;
+    void *stub = hanz_alloc_near(target);
+    if (stub == NULL) return NULL;
+    uint32_t *w = (uint32_t *) stub;
+    w[0] = 0x58000051u;
+    w[1] = 0xD61F0220u;
+    *(uint64_t *) (w + 2) = (uint64_t) replace;
+    __builtin___clear_cache((char *) stub, (char *) stub + 16);
+    return stub;
+}
+#endif
+
 void hook(void *offset, void* ptr, void **orig)
 {
 #if defined(__aarch64__)
-    A64HookFunction(offset, ptr, orig);
+    void *replacement = hanz_make_stub(offset, ptr);
+    if (replacement == NULL) replacement = ptr;
+    A64HookFunction(offset, replacement, orig);
 #else
     MSHookFunction(offset, ptr, orig);
 #endif
