@@ -637,7 +637,8 @@ static inline T hanz_fn(uint64_t offset) {
 }
 
 static inline bool hanzPtrOk(void *p) {
-    return p != NULL && (uintptr_t) p > 0x10000ULL;
+    uintptr_t v = (uintptr_t) p;
+    return v >= 0x10000ULL && v < 0x0001000000000000ULL && (v & 7u) == 0;
 }
 
 static inline bool hanzFinite(float v) {
@@ -863,9 +864,11 @@ static void hanzUpdateGameState() {
     struct timespec nowTs;
     clock_gettime(CLOCK_MONOTONIC, &nowTs);
     static uint64_t lastNs = 0;
+    static uint64_t lastDiagNs = 0;
     uint64_t nowNs = (uint64_t) nowTs.tv_sec * 1000000000ULL + (uint64_t) nowTs.tv_nsec;
     if (lastNs != 0 && nowNs - lastNs < 30000000ULL) return;
     lastNs = nowNs;
+    bool diag = lastDiagNs == 0 || nowNs - lastDiagNs > 3000000000ULL;
 
     int sw = g_esp_screen_w;
     int sh = g_esp_screen_h;
@@ -903,6 +906,10 @@ static void hanzUpdateGameState() {
         }
     }
     if (!hanzPtrOk(manager) || !hanzUnityObjAlive(manager) || !hanzUnityObjAlive(cam)) {
+        if (diag) {
+            lastDiagNs = nowNs;
+            hanzLog("UPDATE_SKIP reason=manager cam=%p manager=%p", cam, manager);
+        }
         hanzPublishEmpty(sw, sh, mode, flags, g_lock_valid && g_locked_screen_valid,
                          g_locked_screen_x, g_locked_screen_y, g_locked_target_id);
         return;
@@ -918,12 +925,20 @@ static void hanzUpdateGameState() {
 
     void *list = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(manager) + 0x190);
     if (!hanzPtrOk(list)) {
+        if (diag) {
+            lastDiagNs = nowNs;
+            hanzLog("UPDATE_SKIP reason=list list=%p", list);
+        }
         hanzPublishEmpty(sw, sh, mode, flags, false, HANZ_NAN, HANZ_NAN, 0);
         return;
     }
     void *items = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(list) + 0x10);
     int size = *reinterpret_cast<int *>(reinterpret_cast<uint8_t *>(list) + 0x18);
     if (!hanzPtrOk(items) || size <= 0) {
+        if (diag) {
+            lastDiagNs = nowNs;
+            hanzLog("UPDATE_SKIP reason=items items=%p size=%d", items, size);
+        }
         g_lock_valid = false;
         g_locked_target_id = 0;
         g_locked_screen_valid = false;
@@ -943,9 +958,9 @@ static void hanzUpdateGameState() {
     float checkH = sh > 0 ? (float) sh : 1080.0f;
 
     for (int i = 0; i < size && targetCount < 64; i++) {
-        uint8_t *entry = data + (size_t) i * 0x38;
-        int id = *reinterpret_cast<int *>(entry + 0x10);
-        void *transform = *reinterpret_cast<void **>(entry + 0x18);
+        uint8_t *entry = data + (size_t) i * 0x28;
+        int id = *reinterpret_cast<int *>(entry);
+        void *transform = *reinterpret_cast<void **>(entry + 0x8);
         if (id <= 0 || !hanzUnityObjAlive(transform)) continue;
         HanzVec3 pos = hanzTransformPos(transform);
         if (!hanzFinite(pos.x) || !hanzFinite(pos.y) || !hanzFinite(pos.z)) continue;
@@ -1034,6 +1049,12 @@ static void hanzUpdateGameState() {
         t.feetOk = feetOk;
         t.onScreen = headOk && feetOk && hanzOnScreen(shv.x, shv.y, checkW, checkH) &&
                      hanzOnScreen(sfv.x, sfv.y, checkW, checkH);
+    }
+
+    if (diag) {
+        lastDiagNs = nowNs;
+        int firstId = targetCount > 0 ? targets[0].id : 0;
+        hanzLog("TARGETS count=%d size=%d arr=%d firstId=%d", targetCount, size, arrLen, firstId);
     }
 
     int lockedIndex = -1;
