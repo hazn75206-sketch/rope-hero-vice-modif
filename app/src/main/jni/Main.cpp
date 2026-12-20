@@ -10,6 +10,8 @@
 #include <fstream>
 #include <iostream>
 #include <dlfcn.h>
+#include <math.h>
+#include <time.h>
 #include "Includes/Logger.h"
 #include "Includes/obfuscate.h"
 #include "Includes/Utils.h"
@@ -58,6 +60,20 @@ HanzToggle DriveUnderwaterToggle("DriveUnderwater");
 HanzToggle PoliceStarsToggle("PoliceStars");
 HanzToggle FeetToggle("Feet");
 HanzToggle ShopFreeToggle("ShopFree");
+HanzToggle EspLineToggle("EspLine");
+HanzToggle EspBoxToggle("EspBox");
+HanzToggle EspHealthToggle("EspHealth");
+HanzToggle EspSkeletonToggle("EspSkeleton");
+HanzToggle AimbotNormalToggle("AimNormal");
+HanzToggle AimbotFreeToggle("AimFree");
+HanzToggle HomingToggle("Homing");
+HanzToggle BulletExplosionToggle("BulletExplosion");
+volatile int FovValue = 150;
+volatile int AimRangeValue = 50;
+static volatile int g_esp_screen_w = 0;
+static volatile int g_esp_screen_h = 0;
+static void hanzRememberWeaponControl(void *control);
+static void *g_npc_manager;
 
 static bool hanzItemIdToAscii(void *itemId, char *out, size_t outSize) {
     if (itemId == NULL || out == NULL || outSize < 2) return false;
@@ -227,6 +243,7 @@ int MaxAmmo(void *instance) {
 
 int (*old_LoadedAmmo)(void *instance);
 int LoadedAmmo(void *instance) {
+    hanzRememberWeaponControl(instance);
     if (instance != NULL && AmmoToggle.value) {
         hanzMark("AmmoLoaded");
         return 999999999;
@@ -320,8 +337,17 @@ float ReloadSpeed(void *instance) {
 
 int (*old_ExplosiveChance)(void *instance);
 int ExplosiveChance(void *instance) {
-    if (instance != NULL && ExplosiveToggle) return 999999999;
+    if (instance != NULL && (ExplosiveToggle.value || BulletExplosionToggle.value)) return 999999999;
     return old_ExplosiveChance(instance);
+}
+
+int (*old_ExplosiveBulletType)(void *instance);
+int ExplosiveBulletType(void *instance) {
+    if (instance != NULL && BulletExplosionToggle.value) {
+        hanzMark("BulletExplode");
+        return 6;
+    }
+    return old_ExplosiveBulletType(instance);
 }
 
 int (*old_SkillPoints)(void *instance);
@@ -374,6 +400,7 @@ bool NeedSpawnHeli(void *instance, void *carForSpawn) {
 
 int (*old_NpcCount)(void *instance);
 int NpcCount(void *instance) {
+    if (instance != NULL) g_npc_manager = instance;
     if (instance != NULL && GhostToggle) return 9999999;
     return old_NpcCount(instance);
 }
@@ -580,6 +607,606 @@ bool IsItemUnlocked(void *instance, void *itemId) {
     return old_IsItemUnlocked(instance, itemId);
 }
 
+
+struct HanzVec3 {
+    float x;
+    float y;
+    float z;
+};
+
+static volatile uintptr_t g_hanz_il2cpp = 0;
+static void *g_camera_manager = NULL;
+static void *g_player_controls[16] = {0};
+static int g_player_control_next = 0;
+static volatile bool g_fire_held = false;
+static int g_locked_target_id = 0;
+static bool g_lock_valid = false;
+static HanzVec3 g_locked_aim_world = {0.0f, 0.0f, 0.0f};
+static float g_locked_screen_x = NAN;
+static float g_locked_screen_y = NAN;
+static bool g_locked_screen_valid = false;
+static HanzVec3 g_camera_pos = {0.0f, 0.0f, 0.0f};
+
+static const float HANZ_NAN = NAN;
+static float g_esp_snapshot[2048] = {0};
+static volatile uint32_t g_esp_seq = 0;
+
+template <typename T>
+static inline T hanz_fn(uint64_t offset) {
+    return reinterpret_cast<T>((uintptr_t) g_hanz_il2cpp + (uintptr_t) offset);
+}
+
+static inline bool hanzPtrOk(void *p) {
+    return p != NULL && (uintptr_t) p > 0x10000ULL;
+}
+
+static inline bool hanzFinite(float v) {
+    return v == v && v > -1000000000.0f && v < 1000000000.0f;
+}
+
+static inline bool hanzUnityObjAlive(void *obj) {
+    if (!hanzPtrOk(obj)) return false;
+    void *cached = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(obj) + 0x10);
+    return hanzPtrOk(cached);
+}
+
+static inline HanzVec3 hanzTransformPos(void *transform) {
+    if (!hanzUnityObjAlive(transform) || g_hanz_il2cpp == 0) return {0.0f, 0.0f, 0.0f};
+    HanzVec3 p = hanz_fn<HanzVec3 (*)(void *)>(0x49B1484ULL)(transform);
+    if (!hanzFinite(p.x) || !hanzFinite(p.y) || !hanzFinite(p.z)) return {0.0f, 0.0f, 0.0f};
+    return p;
+}
+
+static inline bool hanzProjectScreen(void *cam, HanzVec3 world, float screenH, HanzVec3 *out) {
+    if (!hanzUnityObjAlive(cam) || out == NULL || g_hanz_il2cpp == 0) return false;
+    HanzVec3 s = hanz_fn<HanzVec3 (*)(void *, HanzVec3)>(0x26FA8C0ULL)(cam, world);
+    if (!hanzFinite(s.x) || !hanzFinite(s.y) || !hanzFinite(s.z) || s.z <= 0.05f) return false;
+    out->x = s.x;
+    out->y = screenH - s.y;
+    out->z = s.z;
+    return true;
+}
+
+static void hanzRememberWeaponControl(void *control) {
+    if (!hanzPtrOk(control)) return;
+    void *cam = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(control) + 0xD0);
+    if (hanzPtrOk(cam)) g_camera_manager = cam;
+    for (int i = 0; i < 16; i++) {
+        if (g_player_controls[i] == control) return;
+    }
+    g_player_controls[g_player_control_next & 15] = control;
+    g_player_control_next++;
+}
+
+static bool hanzIsPlayerReceiver(void *receiver) {
+    if (!hanzPtrOk(receiver)) return false;
+    for (int i = 0; i < 16; i++) {
+        if (g_player_controls[i] == receiver) return true;
+    }
+    return false;
+}
+
+static inline void *hanzGetBone(void *presenter, int bone) {
+    if (!hanzUnityObjAlive(presenter) || g_hanz_il2cpp == 0) return NULL;
+    void *helper = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(presenter) + 0x20);
+    if (!hanzPtrOk(helper)) return NULL;
+    return hanz_fn<void *(*)(void *, int)>(0x2637F68ULL)(presenter, bone);
+}
+
+static void *hanzFindContainer(void *manager, int id) {
+    if (!hanzPtrOk(manager)) return NULL;
+    void *dict = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(manager) + 0x28);
+    if (!hanzPtrOk(dict)) return NULL;
+    void *entries = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(dict) + 0x18);
+    int count = *reinterpret_cast<int *>(reinterpret_cast<uint8_t *>(dict) + 0x20);
+    if (!hanzPtrOk(entries) || count <= 0 || count > 8192) return NULL;
+    int len = *reinterpret_cast<int *>(reinterpret_cast<uint8_t *>(entries) + 0x18);
+    if (len <= 0 || len > 8192) return NULL;
+    if (count > len) count = len;
+    uint8_t *data = reinterpret_cast<uint8_t *>(entries) + 0x20;
+    for (int i = 0; i < count; i++) {
+        uint8_t *entry = data + (size_t) i * 0x18;
+        int hash = *reinterpret_cast<int *>(entry);
+        if (hash < 0) continue;
+        int key = *reinterpret_cast<int *>(entry + 0x8);
+        if (key != id) continue;
+        void *value = *reinterpret_cast<void **>(entry + 0x10);
+        if (hanzPtrOk(value)) return value;
+    }
+    return NULL;
+}
+
+static void hanzWriteSnapshot(float *snap) {
+    __atomic_add_fetch(&g_esp_seq, 1, __ATOMIC_RELEASE);
+    memcpy(g_esp_snapshot, snap, sizeof(g_esp_snapshot));
+    __atomic_add_fetch(&g_esp_seq, 1, __ATOMIC_RELEASE);
+}
+
+static void hanzUpdateGameState();
+
+static void hanzPublishEmpty(int sw, int sh, int mode, int flags, bool lockValid, float lockX, float lockY, int lockId) {
+    float snap[2048];
+    memset(snap, 0, sizeof(snap));
+    snap[0] = 0.0f;
+    snap[1] = (float) FovValue;
+    snap[2] = (float) mode;
+    snap[3] = hanzFinite(lockX) ? lockX : HANZ_NAN;
+    snap[4] = hanzFinite(lockY) ? lockY : HANZ_NAN;
+    snap[5] = lockValid ? 1.0f : 0.0f;
+    snap[6] = (float) sw;
+    snap[7] = (float) sh;
+    snap[8] = (float) flags;
+    snap[9] = (float) lockId;
+    hanzWriteSnapshot(snap);
+}
+
+bool (*old_InputChangedBase)(void *instance, bool state);
+void InputChangedBase(void *instance, bool state) {
+    hanzRememberWeaponControl(instance);
+    g_fire_held = state;
+    old_InputChangedBase(instance, state);
+    if (state) hanzUpdateGameState();
+}
+
+bool (*old_InputChangedKinetic)(void *instance, bool state);
+void InputChangedKinetic(void *instance, bool state) {
+    hanzRememberWeaponControl(instance);
+    g_fire_held = state;
+    old_InputChangedKinetic(instance, state);
+    if (state) hanzUpdateGameState();
+}
+
+bool (*old_InputChangedGrenade)(void *instance, bool state);
+void InputChangedGrenade(void *instance, bool state) {
+    hanzRememberWeaponControl(instance);
+    g_fire_held = state;
+    old_InputChangedGrenade(instance, state);
+    if (state) hanzUpdateGameState();
+}
+
+HanzVec3 (*old_GetCameraUseDirection)(void *instance, void *muzzle);
+HanzVec3 GetCameraUseDirection(void *instance, void *muzzle) {
+    hanzRememberWeaponControl(instance);
+    HanzVec3 dir = old_GetCameraUseDirection(instance, muzzle);
+    if (g_fire_held) hanzUpdateGameState();
+    int mode = AimbotFreeToggle.value ? 2 : (AimbotNormalToggle.value ? 1 : 0);
+    if (mode != 0 && g_fire_held && g_lock_valid && g_locked_target_id != 0) {
+        HanzVec3 origin = g_camera_pos;
+        if (hanzUnityObjAlive(muzzle)) {
+            HanzVec3 mp = hanzTransformPos(muzzle);
+            if (hanzFinite(mp.x) && hanzFinite(mp.y) && hanzFinite(mp.z) &&
+                (mp.x != 0.0f || mp.y != 0.0f || mp.z != 0.0f)) {
+                origin = mp;
+            }
+        }
+        HanzVec3 d = {
+            g_locked_aim_world.x - origin.x,
+            g_locked_aim_world.y - origin.y,
+            g_locked_aim_world.z - origin.z
+        };
+        float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+        if (len > 0.05f) {
+            hanzMark("AimSilent");
+            return {d.x / len, d.y / len, d.z / len};
+        }
+    }
+    return dir;
+}
+
+static void hanzSteerProjectile(void *projectile) {
+    if (!HomingToggle.value && !BulletExplosionToggle.value) return;
+    if (!hanzUnityObjAlive(projectile) || g_hanz_il2cpp == 0) return;
+    void *receiver = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(projectile) + 0x58);
+    if (!hanzIsPlayerReceiver(receiver)) return;
+
+    if (BulletExplosionToggle.value) {
+        *reinterpret_cast<int32_t *>(reinterpret_cast<uint8_t *>(projectile) + 0x30) = 6;
+    }
+
+    if (!HomingToggle.value || !g_lock_valid || g_locked_target_id == 0) return;
+    void *rb = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(projectile) + 0x28);
+    if (!hanzUnityObjAlive(rb)) return;
+    HanzVec3 pos = hanz_fn<HanzVec3 (*)(void *)>(0x4A3D900ULL)(rb);
+    HanzVec3 vel = hanz_fn<HanzVec3 (*)(void *)>(0x4A40100ULL)(rb);
+    if (!hanzFinite(pos.x) || !hanzFinite(pos.y) || !hanzFinite(pos.z)) return;
+    HanzVec3 d = {
+        g_locked_aim_world.x - pos.x,
+        g_locked_aim_world.y - pos.y,
+        g_locked_aim_world.z - pos.z
+    };
+    float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (len < 0.05f || len > 5000.0f) return;
+    float speed = sqrtf(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+    if (!hanzFinite(speed) || speed < 30.0f) speed = 55.0f;
+    if (speed > 220.0f) speed = 220.0f;
+    HanzVec3 nv = {d.x * speed / len, d.y * speed / len, d.z * speed / len};
+    hanz_fn<void (*)(void *, HanzVec3)>(0x4A40104ULL)(rb, nv);
+    hanzMark("Homing");
+}
+
+void (*old_ProjectileFixed)(void *instance);
+void ProjectileFixed(void *instance) {
+    old_ProjectileFixed(instance);
+    hanzSteerProjectile(instance);
+}
+
+void (*old_HomingProjectileFixed)(void *instance);
+void HomingProjectileFixed(void *instance) {
+    old_HomingProjectileFixed(instance);
+    hanzSteerProjectile(instance);
+}
+
+struct HanzTargetInfo {
+    int id;
+    void *transform;
+    void *presenter;
+    HanzVec3 headWorld;
+    HanzVec3 feetWorld;
+    float headX;
+    float headY;
+    float feetX;
+    float feetY;
+    float dist;
+    float health;
+    bool alive;
+    bool headOk;
+    bool feetOk;
+    bool onScreen;
+};
+
+static inline bool hanzOnScreen(float x, float y, float sw, float sh) {
+    if (!hanzFinite(x) || !hanzFinite(y)) return false;
+    return x > -160.0f && x < sw + 160.0f && y > -160.0f && y < sh + 160.0f;
+}
+
+static void hanzUpdateGameState() {
+    struct timespec nowTs;
+    clock_gettime(CLOCK_MONOTONIC, &nowTs);
+    static uint64_t lastNs = 0;
+    uint64_t nowNs = (uint64_t) nowTs.tv_sec * 1000000000ULL + (uint64_t) nowTs.tv_nsec;
+    if (lastNs != 0 && nowNs - lastNs < 30000000ULL) return;
+    lastNs = nowNs;
+
+    int sw = g_esp_screen_w;
+    int sh = g_esp_screen_h;
+    int mode = AimbotFreeToggle.value ? 2 : (AimbotNormalToggle.value ? 1 : 0);
+    bool anyEsp = EspLineToggle.value || EspBoxToggle.value || EspHealthToggle.value || EspSkeletonToggle.value;
+    bool anyAim = mode != 0;
+
+    int flags = 0;
+    if (EspLineToggle.value) flags |= 1;
+    if (EspBoxToggle.value) flags |= 2;
+    if (EspHealthToggle.value) flags |= 4;
+    if (EspSkeletonToggle.value) flags |= 8;
+    if (mode == 1) flags |= 16;
+    if (mode == 2) flags |= 32;
+    if (HomingToggle.value) flags |= 64;
+    if (BulletExplosionToggle.value) flags |= 128;
+
+    if (mode == 0) {
+        g_lock_valid = false;
+        g_locked_target_id = 0;
+        g_locked_screen_valid = false;
+    }
+    if (!anyEsp && !anyAim) {
+        hanzPublishEmpty(sw, sh, mode, flags, false, HANZ_NAN, HANZ_NAN, 0);
+        return;
+    }
+
+    void *manager = g_npc_manager;
+    void *cam = g_camera_manager;
+    if (!hanzPtrOk(cam) && hanzPtrOk(g_player_controls[0])) {
+        void *c = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(g_player_controls[0]) + 0xD0);
+        if (hanzPtrOk(c)) {
+            g_camera_manager = c;
+            cam = c;
+        }
+    }
+    if (!hanzPtrOk(manager) || !hanzUnityObjAlive(manager) || !hanzUnityObjAlive(cam)) {
+        hanzPublishEmpty(sw, sh, mode, flags, g_lock_valid && g_locked_screen_valid,
+                         g_locked_screen_x, g_locked_screen_y, g_locked_target_id);
+        return;
+    }
+
+    if (g_hanz_il2cpp == 0) return;
+    HanzVec3 camPos = hanz_fn<HanzVec3 (*)(void *)>(0x26FB168ULL)(cam);
+    if (hanzFinite(camPos.x) && hanzFinite(camPos.y) && hanzFinite(camPos.z)) {
+        g_camera_pos = camPos;
+    } else {
+        camPos = g_camera_pos;
+    }
+
+    void *list = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(manager) + 0x190);
+    if (!hanzPtrOk(list)) {
+        hanzPublishEmpty(sw, sh, mode, flags, false, HANZ_NAN, HANZ_NAN, 0);
+        return;
+    }
+    void *items = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(list) + 0x10);
+    int size = *reinterpret_cast<int *>(reinterpret_cast<uint8_t *>(list) + 0x18);
+    if (!hanzPtrOk(items) || size <= 0) {
+        g_lock_valid = false;
+        g_locked_target_id = 0;
+        g_locked_screen_valid = false;
+        hanzPublishEmpty(sw, sh, mode, flags, false, HANZ_NAN, HANZ_NAN, 0);
+        return;
+    }
+    int arrLen = *reinterpret_cast<int *>(reinterpret_cast<uint8_t *>(items) + 0x18);
+    if (arrLen <= 0) arrLen = 0;
+    if (size > arrLen) size = arrLen;
+    if (size > 128) size = 128;
+    uint8_t *data = reinterpret_cast<uint8_t *>(items) + 0x20;
+
+    HanzTargetInfo targets[64];
+    int targetCount = 0;
+    float projH = sh > 0 ? (float) sh : 1080.0f;
+    float checkW = sw > 0 ? (float) sw : 1920.0f;
+    float checkH = sh > 0 ? (float) sh : 1080.0f;
+
+    for (int i = 0; i < size && targetCount < 64; i++) {
+        uint8_t *entry = data + (size_t) i * 0x38;
+        int id = *reinterpret_cast<int *>(entry + 0x10);
+        void *transform = *reinterpret_cast<void **>(entry + 0x18);
+        if (id <= 0 || !hanzUnityObjAlive(transform)) continue;
+        HanzVec3 pos = hanzTransformPos(transform);
+        if (!hanzFinite(pos.x) || !hanzFinite(pos.y) || !hanzFinite(pos.z)) continue;
+
+        void *container = hanzFindContainer(manager, id);
+        void *status = NULL;
+        void *presenter = NULL;
+        float health = 1.0f;
+        bool alive = true;
+        if (hanzPtrOk(container)) {
+            presenter = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(container) + 0x58);
+            status = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(container) + 0x68);
+            if (hanzPtrOk(status)) {
+                bool dead = *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(status) + 0x30) != 0;
+                float hp = *reinterpret_cast<float *>(reinterpret_cast<uint8_t *>(status) + 0x28);
+                if (!hanzFinite(hp)) hp = 0.0f;
+                alive = !dead && hp > 0.01f;
+                if (!alive) continue;
+                float maxHp = 100.0f;
+                void *info = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(status) + 0x18);
+                if (hanzPtrOk(info)) {
+                    float mh = *reinterpret_cast<float *>(reinterpret_cast<uint8_t *>(info) + 0x44);
+                    if (hanzFinite(mh) && mh > 0.1f) maxHp = mh;
+                }
+                health = hp / maxHp;
+                if (health < 0.0f) health = 0.0f;
+                if (health > 1.0f) health = 1.0f;
+            }
+        }
+
+        HanzVec3 headWorld = {pos.x, pos.y + 1.70f, pos.z};
+        HanzVec3 feetWorld = pos;
+        if (hanzUnityObjAlive(presenter)) {
+            void *headT = hanzGetBone(presenter, 10);
+            if (hanzUnityObjAlive(headT)) {
+                HanzVec3 hp = hanzTransformPos(headT);
+                if (hanzFinite(hp.x) && hanzFinite(hp.y) && hanzFinite(hp.z) &&
+                    (hp.x != 0.0f || hp.y != 0.0f || hp.z != 0.0f)) {
+                    headWorld.x = hp.x;
+                    headWorld.y = hp.y + 0.10f;
+                    headWorld.z = hp.z;
+                }
+            }
+            void *lf = hanzGetBone(presenter, 5);
+            void *rf = hanzGetBone(presenter, 6);
+            bool lfOk = hanzUnityObjAlive(lf);
+            bool rfOk = hanzUnityObjAlive(rf);
+            if (lfOk || rfOk) {
+                HanzVec3 lp = lfOk ? hanzTransformPos(lf) : HanzVec3{0.0f, 0.0f, 0.0f};
+                HanzVec3 rp = rfOk ? hanzTransformPos(rf) : HanzVec3{0.0f, 0.0f, 0.0f};
+                if (lfOk && rfOk) {
+                    feetWorld.x = (lp.x + rp.x) * 0.5f;
+                    feetWorld.y = (lp.y + rp.y) * 0.5f;
+                    feetWorld.z = (lp.z + rp.z) * 0.5f;
+                } else if (lfOk) {
+                    feetWorld = lp;
+                } else {
+                    feetWorld = rp;
+                }
+            }
+        }
+
+        HanzVec3 shv = {HANZ_NAN, HANZ_NAN, 0.0f};
+        HanzVec3 sfv = {HANZ_NAN, HANZ_NAN, 0.0f};
+        bool headOk = hanzProjectScreen(cam, headWorld, projH, &shv);
+        bool feetOk = hanzProjectScreen(cam, feetWorld, projH, &sfv);
+        float dx = headWorld.x - camPos.x;
+        float dy = headWorld.y - camPos.y;
+        float dz = headWorld.z - camPos.z;
+        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+
+        HanzTargetInfo &t = targets[targetCount++];
+        t.id = id;
+        t.transform = transform;
+        t.presenter = presenter;
+        t.headWorld = headWorld;
+        t.feetWorld = feetWorld;
+        t.headX = shv.x;
+        t.headY = shv.y;
+        t.feetX = sfv.x;
+        t.feetY = sfv.y;
+        t.dist = dist;
+        t.health = health;
+        t.alive = alive;
+        t.headOk = headOk;
+        t.feetOk = feetOk;
+        t.onScreen = headOk && feetOk && hanzOnScreen(shv.x, shv.y, checkW, checkH) &&
+                     hanzOnScreen(sfv.x, sfv.y, checkW, checkH);
+    }
+
+    int lockedIndex = -1;
+    if (g_lock_valid && g_locked_target_id != 0) {
+        for (int i = 0; i < targetCount; i++) {
+            if (targets[i].id == g_locked_target_id && targets[i].alive) {
+                lockedIndex = i;
+                break;
+            }
+        }
+        if (lockedIndex < 0) {
+            g_lock_valid = false;
+            g_locked_target_id = 0;
+            g_locked_screen_valid = false;
+        }
+    }
+    if (mode == 0) {
+        g_lock_valid = false;
+        g_locked_target_id = 0;
+        g_locked_screen_valid = false;
+        lockedIndex = -1;
+    }
+
+    if (mode != 0 && !g_lock_valid && g_fire_held && targetCount > 0) {
+        float range = (float) AimRangeValue;
+        if (range < 1.0f) range = 50.0f;
+        float fov = (float) FovValue;
+        if (fov < 10.0f) fov = 150.0f;
+        float cx = sw * 0.5f;
+        float cy = sh * 0.5f;
+        int best = -1;
+        float bestScore = 1.0e30f;
+        for (int i = 0; i < targetCount; i++) {
+            HanzTargetInfo &t = targets[i];
+            if (!t.alive || t.dist > range) continue;
+            float score;
+            if (mode == 1) {
+                if (sw <= 0 || sh <= 0 || !t.headOk) continue;
+                float dx = t.headX - cx;
+                float dy = t.headY - cy;
+                float s2 = dx * dx + dy * dy;
+                if (s2 > fov * fov) continue;
+                score = s2;
+            } else {
+                score = t.dist;
+            }
+            if (score < bestScore) {
+                bestScore = score;
+                best = i;
+            }
+        }
+        if (best >= 0) {
+            g_lock_valid = true;
+            g_locked_target_id = targets[best].id;
+            g_locked_aim_world = targets[best].headWorld;
+            lockedIndex = best;
+            hanzMark(mode == 1 ? "AimLockNormal" : "AimLockFree");
+            hanzLog("AIMLOCK id=%d mode=%d dist=%.1f", g_locked_target_id, mode, targets[best].dist);
+        }
+    }
+
+    if (g_lock_valid && lockedIndex >= 0) {
+        g_locked_aim_world = targets[lockedIndex].headWorld;
+        if (targets[lockedIndex].headOk) {
+            g_locked_screen_x = targets[lockedIndex].headX;
+            g_locked_screen_y = targets[lockedIndex].headY;
+            g_locked_screen_valid = true;
+        } else {
+            g_locked_screen_valid = false;
+        }
+    } else {
+        g_locked_screen_valid = false;
+    }
+
+    float snap[2048];
+    memset(snap, 0, sizeof(snap));
+    int count = 0;
+    if (anyEsp) {
+        static const int boneIds[17] = {0, 7, 8, 9, 10, 13, 15, 17, 14, 16, 18, 1, 3, 5, 2, 4, 6};
+        for (int i = 0; i < targetCount && count < 48; i++) {
+            HanzTargetInfo &t = targets[i];
+            if (!t.headOk) continue;
+            if (!t.onScreen) continue;
+            float hx = t.headX;
+            float hy = t.headY;
+            float fx = t.feetOk ? t.feetX : hx;
+            float fy = t.feetOk ? t.feetY : hy + 40.0f;
+            float *e = &snap[12 + count * 42];
+            e[0] = hx;
+            e[1] = hy;
+            e[2] = fx;
+            e[3] = fy;
+            e[4] = t.health;
+            e[5] = t.dist;
+            e[6] = (float) (1 | (t.id == g_locked_target_id && g_lock_valid ? 2 : 0));
+            e[7] = (float) t.id;
+            if (EspSkeletonToggle.value && hanzUnityObjAlive(t.presenter)) {
+                for (int j = 0; j < 17; j++) {
+                    float bx = HANZ_NAN;
+                    float by = HANZ_NAN;
+                    void *bt = hanzGetBone(t.presenter, boneIds[j]);
+                    if (hanzUnityObjAlive(bt)) {
+                        HanzVec3 bp = hanzTransformPos(bt);
+                        HanzVec3 sp = {0.0f, 0.0f, 0.0f};
+                        if (hanzFinite(bp.x) && hanzFinite(bp.y) && hanzFinite(bp.z) &&
+                            hanzProjectScreen(cam, bp, projH, &sp)) {
+                            bx = sp.x;
+                            by = sp.y;
+                        }
+                    }
+                    e[8 + j * 2] = bx;
+                    e[9 + j * 2] = by;
+                }
+            } else {
+                for (int j = 0; j < 17; j++) {
+                    e[8 + j * 2] = HANZ_NAN;
+                    e[9 + j * 2] = HANZ_NAN;
+                }
+            }
+            count++;
+        }
+    }
+
+    snap[0] = (float) count;
+    snap[1] = (float) FovValue;
+    snap[2] = (float) mode;
+    snap[3] = (g_lock_valid && g_locked_screen_valid) ? g_locked_screen_x : HANZ_NAN;
+    snap[4] = (g_lock_valid && g_locked_screen_valid) ? g_locked_screen_y : HANZ_NAN;
+    snap[5] = g_lock_valid ? 1.0f : 0.0f;
+    snap[6] = (float) sw;
+    snap[7] = (float) sh;
+    snap[8] = (float) flags;
+    snap[9] = (float) g_locked_target_id;
+    hanzWriteSnapshot(snap);
+}
+
+void (*old_NpcLateUpdate)(void *instance);
+void NpcLateUpdate(void *instance) {
+    if (hanzPtrOk(instance)) g_npc_manager = instance;
+    old_NpcLateUpdate(instance);
+    hanzUpdateGameState();
+}
+
+void (*old_CameraMove)(void *instance, float deltaTime);
+void CameraMove(void *instance, float deltaTime) {
+    if (hanzPtrOk(instance)) g_camera_manager = instance;
+    old_CameraMove(instance, deltaTime);
+    hanzUpdateGameState();
+}
+
+jint GetEspSnapshot(JNIEnv *env, jobject thiz, jfloatArray out) {
+    if (out == NULL) return 0;
+    float local[2048];
+    for (int i = 0; i < 4; i++) {
+        uint32_t s1 = __atomic_load_n(&g_esp_seq, __ATOMIC_ACQUIRE);
+        memcpy(local, g_esp_snapshot, sizeof(local));
+        uint32_t s2 = __atomic_load_n(&g_esp_seq, __ATOMIC_ACQUIRE);
+        if (s1 == s2 && (s1 & 1u) == 0u) break;
+    }
+    jsize len = env->GetArrayLength(out);
+    int n = (int) (sizeof(local) / sizeof(local[0]));
+    if (n > len) n = (int) len;
+    env->SetFloatArrayRegion(out, 0, n, local);
+    return (jint) local[0];
+}
+
+void SetEspScreen(JNIEnv *env, jobject thiz, jint width, jint height) {
+    if (width > 0 && height > 0) {
+        g_esp_screen_w = (int) width;
+        g_esp_screen_h = (int) height;
+    }
+}
+
 static void hanzLogHookSymbols() {
     struct HanzHookSymbol {
         const char *name;
@@ -639,6 +1266,17 @@ static void hanzLogHookSymbols() {
         {"ChangeItemCount", (void *) ChangeItemCount},
         {"IsItemBought", (void *) IsItemBought},
         {"IsItemUnlocked", (void *) IsItemUnlocked},
+        {"InputChangedBase", (void *) InputChangedBase},
+        {"InputChangedKinetic", (void *) InputChangedKinetic},
+        {"InputChangedGrenade", (void *) InputChangedGrenade},
+        {"GetCameraUseDirection", (void *) GetCameraUseDirection},
+        {"ProjectileFixed", (void *) ProjectileFixed},
+        {"HomingProjectileFixed", (void *) HomingProjectileFixed},
+        {"ExplosiveBulletType", (void *) ExplosiveBulletType},
+        {"NpcLateUpdate", (void *) NpcLateUpdate},
+        {"CameraMove", (void *) CameraMove},
+        {"GetEspSnapshot", (void *) GetEspSnapshot},
+        {"SetEspScreen", (void *) SetEspScreen},
     };
 
     for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); i++) {
@@ -659,6 +1297,9 @@ void *hack_thread(void *) {
     hanzLog("TARGET loaded %s base=%p end=%p", (const char *) targetLibName,
             (void *) g_hanz_target_base, (void *) g_hanz_target_end);
     hanzLog("HOOKS_BEGIN");
+    g_hanz_il2cpp = (uintptr_t) getAbsoluteAddress(targetLibName, 0);
+    if (g_hanz_il2cpp == 0) g_hanz_il2cpp = g_hanz_target_base;
+    hanzLog("IL2CPP_BASE %p", (void *) g_hanz_il2cpp);
 
 #if defined(__aarch64__)
     HOOK_LIB("libil2cpp.so", "0x25AD3B4", Fire, old_Fire);
@@ -714,6 +1355,15 @@ void *hack_thread(void *) {
     HOOK_LIB("libil2cpp.so", "0x284C37C", ChangeItemCount, old_ChangeItemCount);
     HOOK_LIB("libil2cpp.so", "0x284BD0C", IsItemBought, old_IsItemBought);
     HOOK_LIB("libil2cpp.so", "0x284BE28", IsItemUnlocked, old_IsItemUnlocked);
+    HOOK_LIB("libil2cpp.so", "0x25BBB28", InputChangedBase, old_InputChangedBase);
+    HOOK_LIB("libil2cpp.so", "0x25B3214", InputChangedKinetic, old_InputChangedKinetic);
+    HOOK_LIB("libil2cpp.so", "0x25AFF0C", InputChangedGrenade, old_InputChangedGrenade);
+    HOOK_LIB("libil2cpp.so", "0x25B1F88", GetCameraUseDirection, old_GetCameraUseDirection);
+    HOOK_LIB("libil2cpp.so", "0x23E1738", ProjectileFixed, old_ProjectileFixed);
+    HOOK_LIB("libil2cpp.so", "0x23DF974", HomingProjectileFixed, old_HomingProjectileFixed);
+    HOOK_LIB("libil2cpp.so", "0x25AD444", ExplosiveBulletType, old_ExplosiveBulletType);
+    HOOK_LIB("libil2cpp.so", "0x264F6E4", NpcLateUpdate, old_NpcLateUpdate);
+    HOOK_LIB("libil2cpp.so", "0x26FD264", CameraMove, old_CameraMove);
     LOGI(OBFUSCATE("HanzMod hooks installed"));
     hanzLog("HOOKS_DONE");
 #endif
@@ -725,7 +1375,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
     jobjectArray ret;
 
     const char *features[] = {
-        OBFUSCATE("VerticalTab__Weapons,Player,World,"),
+        OBFUSCATE("VerticalTab__Weapons,Player,World,Aimbot,"),
         OBFUSCATE("TabAdd__0__Category_Weapons"),
         OBFUSCATE("TabAdd__0__0_Toggle_Rapid Fire"),
         OBFUSCATE("TabAdd__0__1_Toggle_Weapon Precision"),
@@ -759,7 +1409,19 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
         OBFUSCATE("TabAdd__2__24_Toggle_Friends God Mode"),
         OBFUSCATE("TabAdd__2__25_Toggle_Drive Underwater"),
         OBFUSCATE("TabAdd__2__26_Toggle_Police Stars"),
-        OBFUSCATE("TabAdd__2__28_Toggle_Free Shop (Unlock All)")
+        OBFUSCATE("TabAdd__2__28_Toggle_Free Shop (Unlock All)"),
+
+        OBFUSCATE("TabAdd__3__Category_ESP / Aimbot"),
+        OBFUSCATE("TabAdd__3__29_Toggle_ESP Line"),
+        OBFUSCATE("TabAdd__3__30_Toggle_ESP Box"),
+        OBFUSCATE("TabAdd__3__31_Toggle_ESP Health"),
+        OBFUSCATE("TabAdd__3__32_Toggle_ESP Skeleton"),
+        OBFUSCATE("TabAdd__3__33_Toggle_Aimbot Normal"),
+        OBFUSCATE("TabAdd__3__34_Toggle_Aimbot Free"),
+        OBFUSCATE("TabAdd__3__37_SeekBar_FOV Radius_150_800"),
+        OBFUSCATE("TabAdd__3__38_SeekBar_Aim Range_50_300"),
+        OBFUSCATE("TabAdd__3__35_Toggle_Bullet Homing"),
+        OBFUSCATE("TabAdd__3__36_Toggle_Bullet Explosion")
     };
 
     int Total_Feature = (sizeof(features) / sizeof(features[0]));
@@ -817,11 +1479,21 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
         case 26: PoliceStarsToggle = boolean; break;
         case 27: FeetToggle = boolean; break;
         case 28: ShopFreeToggle = boolean; break;
+        case 29: EspLineToggle = boolean; break;
+        case 30: EspBoxToggle = boolean; break;
+        case 31: EspHealthToggle = boolean; break;
+        case 32: EspSkeletonToggle = boolean; break;
+        case 33: AimbotNormalToggle = boolean; if (boolean) AimbotFreeToggle = false; break;
+        case 34: AimbotFreeToggle = boolean; if (boolean) AimbotNormalToggle = false; break;
+        case 35: HomingToggle = boolean; break;
+        case 36: BulletExplosionToggle = boolean; break;
+        case 37: if (value >= 1) FovValue = value; break;
+        case 38: if (value >= 1) AimRangeValue = value; break;
     }
     hanzLog("STATE fire=%d prec=%d ammo=%d dmg=%d reload=%d expl=%d sp=%d level=%d exp=%d score=%d "
             "heli=%d ghost=%d armor=%d stamina=%d gems=%d money=%d rmPolice=%d rewardExp=%d god=%d "
             "speed=%d jump=%d noShoot=%d rico=%d underwater=%d friendsGod=%d driveUnderwater=%d "
-            "stars=%d feet=%d shopFree=%d",
+            "stars=%d feet=%d shopFree=%d espL=%d espB=%d espH=%d espS=%d aimN=%d aimF=%d homing=%d bulletExpl=%d fov=%d range=%d",
             (int) FireToggle.value, (int) PrecisionToggle.value, (int) AmmoToggle.value,
             (int) DamageToggle.value, (int) ReloadToggle.value, (int) ExplosiveToggle.value,
             (int) SpToggle.value, (int) LevelToggle.value, (int) ExpToggle.value,
@@ -831,7 +1503,10 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
             (int) GodToggle.value, SpeedValue, JumpValue, (int) NoShootToggle.value,
             (int) RicoToggle.value, (int) UnderwaterToggle.value, (int) FriendsGodToggle.value,
             (int) DriveUnderwaterToggle.value, (int) PoliceStarsToggle.value, (int) FeetToggle.value,
-            (int) ShopFreeToggle.value);
+            (int) ShopFreeToggle.value, (int) EspLineToggle.value, (int) EspBoxToggle.value,
+            (int) EspHealthToggle.value, (int) EspSkeletonToggle.value, (int) AimbotNormalToggle.value,
+            (int) AimbotFreeToggle.value, (int) HomingToggle.value, (int) BulletExplosionToggle.value,
+            FovValue, AimRangeValue);
 }
 
 __attribute__((constructor))
@@ -850,6 +1525,8 @@ int RegisterMenu(JNIEnv *env) {
         {OBFUSCATE("Init"), OBFUSCATE("(Landroid/content/Context;Landroid/widget/TextView;Landroid/widget/TextView;)V"), reinterpret_cast<void *>(Init)},
         {OBFUSCATE("SettingsList"), OBFUSCATE("()[Ljava/lang/String;"), reinterpret_cast<void *>(SettingsList)},
         {OBFUSCATE("GetFeatureList"), OBFUSCATE("()[Ljava/lang/String;"), reinterpret_cast<void *>(GetFeatureList)},
+        {OBFUSCATE("GetEspSnapshot"), OBFUSCATE("([F)I"), reinterpret_cast<void *>(GetEspSnapshot)},
+        {OBFUSCATE("SetEspScreen"), OBFUSCATE("(II)V"), reinterpret_cast<void *>(SetEspScreen)},
     };
 
     jclass clazz = env->FindClass(OBFUSCATE("com/android/support/Menu"));

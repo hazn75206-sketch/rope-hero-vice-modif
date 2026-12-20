@@ -104,6 +104,9 @@ public class Menu {
     ImageView startimage;
     FrameLayout rootFrame;
     ScrollView scrollView;
+    EspOverlayView espOverlay;
+    WindowManager.LayoutParams espParams;
+    private Switch aimNormalSwitch, aimFreeSwitch;
     boolean stopChecking, overlayRequired;
     Context getContext;
 
@@ -120,6 +123,16 @@ public class Menu {
     native String[] GetFeatureList();
     native String[] SettingsList();
     native boolean IsGameLibLoaded();
+    native int GetEspSnapshot(float[] out);
+    native void SetEspScreen(int width, int height);
+
+    int getEspSnapshot(float[] out) {
+        return GetEspSnapshot(out);
+    }
+
+    void setEspScreen(int width, int height) {
+        SetEspScreen(width, height);
+    }
 
     public Menu(Context context) {
         getContext = context;
@@ -436,6 +449,7 @@ public class Menu {
         mWindowManager.addView(rootFrame, vmParams);
 
         overlayRequired = true;
+        showEspOverlay();
     }
 
     @SuppressLint("WrongConstant")
@@ -458,6 +472,44 @@ public class Menu {
 
         mWindowManager = ((Activity) getContext).getWindowManager();
         mWindowManager.addView(rootFrame, vmParams);
+        overlayRequired = false;
+        showEspOverlay();
+    }
+
+    @SuppressLint("WrongConstant")
+    private void showEspOverlay() {
+        if (espOverlay != null || mWindowManager == null) {
+            return;
+        }
+        try {
+            int type = overlayRequired
+                ? (Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O ? 2038 : 2002)
+                : WindowManager.LayoutParams.TYPE_APPLICATION;
+            int flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_OVERSCAN |
+                WindowManager.LayoutParams.FLAG_SPLIT_TOUCH;
+            espParams = new WindowManager.LayoutParams(MATCH_PARENT, MATCH_PARENT, type, flags, PixelFormat.TRANSPARENT);
+            espParams.gravity = Gravity.TOP | Gravity.START;
+            espParams.x = 0;
+            espParams.y = 0;
+            espOverlay = new EspOverlayView(getContext, this);
+            mWindowManager.addView(espOverlay, espParams);
+            android.util.DisplayMetrics dm = getContext.getResources().getDisplayMetrics();
+            SetEspScreen(dm.widthPixels, dm.heightPixels);
+            espOverlay.post(new Runnable() {
+                public void run() {
+                    if (espOverlay != null && espOverlay.getWidth() > 0 && espOverlay.getHeight() > 0) {
+                        SetEspScreen(espOverlay.getWidth(), espOverlay.getHeight());
+                    }
+                }
+            });
+        } catch (Exception e) {
+            Log.e(TAG, "ESP overlay failed", e);
+            espOverlay = null;
+        }
     }
 
     private View.OnTouchListener onTouchListener() {
@@ -617,10 +669,14 @@ public class Menu {
         switchR.setTextSize(15);
         switchR.setPadding(10, 10, 20, 10);
       //  allSwitches.add(switchR);
+        if (featNum == 33) aimNormalSwitch = switchR;
+        if (featNum == 34) aimFreeSwitch = switchR;
         switchR.setChecked(Preferences.loadPrefBool(featName, featNum, swiOn));
         switchR.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
 				public void onCheckedChanged(CompoundButton compoundButton, boolean bool) {
 					Preferences.changeFeatureBool(featName, featNum, bool);
+					if (bool && featNum == 33 && aimFreeSwitch != null && aimFreeSwitch.isChecked()) aimFreeSwitch.setChecked(false);
+					if (bool && featNum == 34 && aimNormalSwitch != null && aimNormalSwitch.isChecked()) aimNormalSwitch.setChecked(false);
 					if (bool) {
 						final android.graphics.drawable.GradientDrawable GD_THUMB = new android.graphics.drawable.GradientDrawable();
 						GD_THUMB.setSize(dp(20), dp(20));
@@ -667,6 +723,9 @@ public class Menu {
 
     private void SeekBar(LinearLayout linLayout, final int featNum, final String featName, final int min, int max) {
         int loadedProg = Preferences.loadPrefInt(featName, featNum);
+        if (loadedProg == 0) {
+            Preferences.changeFeatureInt(featName, featNum, min);
+        }
         LinearLayout linearLayout = new LinearLayout(getContext);
         linearLayout.setPadding(10, 5, 0, 5);
         linearLayout.setOrientation(LinearLayout.VERTICAL);
@@ -1153,6 +1212,13 @@ public class Menu {
     }
 
     public void onDestroy() {
+        if (espOverlay != null) {
+            try {
+                mWindowManager.removeView(espOverlay);
+            } catch (Exception ignored) {
+            }
+            espOverlay = null;
+        }
         if (rootFrame != null) {
             mWindowManager.removeView(rootFrame);
         }
