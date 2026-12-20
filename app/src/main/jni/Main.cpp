@@ -225,6 +225,87 @@ int MaxAmmo(void *instance) {
     return old_MaxAmmo(instance);
 }
 
+int (*old_LoadedAmmo)(void *instance);
+int LoadedAmmo(void *instance) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoLoaded");
+        return 999999999;
+    }
+    return old_LoadedAmmo(instance);
+}
+
+void (*old_SetCartridgeAmmo)(void *instance, int value);
+void SetCartridgeAmmo(void *instance, int value) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoSet");
+        value = 999999999;
+    }
+    old_SetCartridgeAmmo(instance, value);
+}
+
+void (*old_SetAmmoCount)(void *instance, int value);
+void SetAmmoCount(void *instance, int value) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoCountSet");
+        value = 999999999;
+    }
+    old_SetAmmoCount(instance, value);
+}
+
+int (*old_RangeCartridgeAmmo)(void *instance);
+int RangeCartridgeAmmo(void *instance) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoConfig");
+        return 999999999;
+    }
+    return old_RangeCartridgeAmmo(instance);
+}
+
+void (*old_SetRangeCartridgeAmmo)(void *instance, int value);
+void SetRangeCartridgeAmmo(void *instance, int value) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoConfigSet");
+        value = 999999999;
+    }
+    old_SetRangeCartridgeAmmo(instance, value);
+}
+
+bool (*old_DecreaseAmmo)(void *instance, int value);
+bool DecreaseAmmo(void *instance, int value) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoDec");
+        return true;
+    }
+    return old_DecreaseAmmo(instance, value);
+}
+
+bool (*old_DecreaseAmmoKinetic)(void *instance, int value);
+bool DecreaseAmmoKinetic(void *instance, int value) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoDecKinetic");
+        return true;
+    }
+    return old_DecreaseAmmoKinetic(instance, value);
+}
+
+int (*old_LoadedAmmoAbility)(void *instance);
+int LoadedAmmoAbility(void *instance) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoAbility");
+        return 999999999;
+    }
+    return old_LoadedAmmoAbility(instance);
+}
+
+bool (*old_DecreaseAmmoAbility)(void *instance, int value);
+bool DecreaseAmmoAbility(void *instance, int value) {
+    if (instance != NULL && AmmoToggle.value) {
+        hanzMark("AmmoAbilityDec");
+        return true;
+    }
+    return old_DecreaseAmmoAbility(instance, value);
+}
+
 float (*old_Damage)(void *instance);
 float Damage(void *instance) {
     if (instance != NULL && DamageToggle) return 989898989.0f;
@@ -413,7 +494,10 @@ int CartridgeClipSize(void *instance) {
 
 int (*old_TotalAmmo)(void *instance);
 int TotalAmmo(void *instance) {
-    if (instance != NULL && RicoToggle) return 999999999;
+    if (instance != NULL && (RicoToggle || AmmoToggle.value)) {
+        hanzMark("TotalAmmo");
+        return 999999999;
+    }
     return old_TotalAmmo(instance);
 }
 
@@ -507,6 +591,15 @@ static void hanzLogHookSymbols() {
         {"CartridgeAmmo", (void *) CartridgeAmmo},
         {"AmmoCount", (void *) AmmoCount},
         {"MaxAmmo", (void *) MaxAmmo},
+        {"LoadedAmmo", (void *) LoadedAmmo},
+        {"SetCartridgeAmmo", (void *) SetCartridgeAmmo},
+        {"SetAmmoCount", (void *) SetAmmoCount},
+        {"RangeCartridgeAmmo", (void *) RangeCartridgeAmmo},
+        {"SetRangeCartridgeAmmo", (void *) SetRangeCartridgeAmmo},
+        {"DecreaseAmmo", (void *) DecreaseAmmo},
+        {"DecreaseAmmoKinetic", (void *) DecreaseAmmoKinetic},
+        {"LoadedAmmoAbility", (void *) LoadedAmmoAbility},
+        {"DecreaseAmmoAbility", (void *) DecreaseAmmoAbility},
         {"Damage", (void *) Damage},
         {"ReloadSpeed", (void *) ReloadSpeed},
         {"ExplosiveChance", (void *) ExplosiveChance},
@@ -573,6 +666,15 @@ void *hack_thread(void *) {
     HOOK_LIB("libil2cpp.so", "0x25AD464", CartridgeAmmo, old_CartridgeAmmo);
     HOOK_LIB("libil2cpp.so", "0x25AD49C", AmmoCount, old_AmmoCount);
     HOOK_LIB("libil2cpp.so", "0x23E2D14", MaxAmmo, old_MaxAmmo);
+    HOOK_LIB("libil2cpp.so", "0x25BC174", LoadedAmmo, old_LoadedAmmo);
+    HOOK_LIB("libil2cpp.so", "0x25AD480", SetCartridgeAmmo, old_SetCartridgeAmmo);
+    HOOK_LIB("libil2cpp.so", "0x25AD4B8", SetAmmoCount, old_SetAmmoCount);
+    HOOK_LIB("libil2cpp.so", "0x23E2D9C", RangeCartridgeAmmo, old_RangeCartridgeAmmo);
+    HOOK_LIB("libil2cpp.so", "0x23E2DB8", SetRangeCartridgeAmmo, old_SetRangeCartridgeAmmo);
+    HOOK_LIB("libil2cpp.so", "0x25B4258", DecreaseAmmo, old_DecreaseAmmo);
+    HOOK_LIB("libil2cpp.so", "0x25B4034", DecreaseAmmoKinetic, old_DecreaseAmmoKinetic);
+    HOOK_LIB("libil2cpp.so", "0x25A3500", LoadedAmmoAbility, old_LoadedAmmoAbility);
+    HOOK_LIB("libil2cpp.so", "0x25A34F8", DecreaseAmmoAbility, old_DecreaseAmmoAbility);
     HOOK_LIB("libil2cpp.so", "0x25AD5F4", Damage, old_Damage);
     HOOK_LIB("libil2cpp.so", "0x25AD3E4", ReloadSpeed, old_ReloadSpeed);
     HOOK_LIB("libil2cpp.so", "0x25AD434", ExplosiveChance, old_ExplosiveChance);
