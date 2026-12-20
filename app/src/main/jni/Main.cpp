@@ -14,11 +14,11 @@
 #include "Includes/obfuscate.h"
 #include "Includes/Utils.h"
 #include "KittyMemory/MemoryPatch.h"
+#include "Includes/HanzLog.h"
 #include "Menu/Setup.h"
 
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
-#include "Includes/HanzLog.h"
 #include "Includes/Macros.h"
 
 struct HanzToggle {

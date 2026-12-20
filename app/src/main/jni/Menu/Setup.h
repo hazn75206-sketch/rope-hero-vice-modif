@@ -72,6 +72,13 @@ void startService(JNIEnv *env, jobject ctx){
     jobject intent = env->NewObject(intentClass,newIntent,ctx,actionString);
     jmethodID startActivityMethodId = env->GetMethodID(native_context, OBFUSCATE("startService"), OBFUSCATE("(Landroid/content/Intent;)Landroid/content/ComponentName;"));
     env->CallObjectMethod(ctx, startActivityMethodId, intent);
+    if (env->ExceptionCheck()) {
+        hanzLog("startService FAILED: exception pending (service com.android.support.Launcher missing in manifest?)");
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    } else {
+        hanzLog("startService OK: com.android.support.Launcher");
+    }
 }
 
 void *exit_thread(void *) {
@@ -84,12 +91,14 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
     //If overlay permission option is greyed out, make sure to add android.permission.SYSTEM_ALERT_WINDOW in manifest
 
     LOGI(OBFUSCATE("Check overlay permission"));
+    hanzLog("CheckOverlayPermission called sdk=%d", api_level());
 
     int sdkVer = api_level();
     if (sdkVer >= 23){ //Android 6.0
         jclass Settings = env->FindClass(OBFUSCATE("android/provider/Settings"));
         jmethodID canDraw =env->GetStaticMethodID(Settings, OBFUSCATE("canDrawOverlays"), OBFUSCATE("(Landroid/content/Context;)Z"));
         if (!env->CallStaticBooleanMethod(Settings, canDraw, ctx)){
+            hanzLog("overlay permission NOT granted -> opening settings, game will exit");
             Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
             Toast(env,ctx,OBFUSCATE("Overlay permission is required in order to show mod menu."),1);
             startActivityPermisson(env, ctx);
@@ -102,12 +111,14 @@ void CheckOverlayPermission(JNIEnv *env, jclass thiz, jobject ctx){
 
 
     LOGI(OBFUSCATE("Start service"));
+    hanzLog("overlay permission OK -> starting menu service");
 
     //StartMod Normal
     startService(env, ctx);
 }
 
 void Init(JNIEnv *env, jobject thiz, jobject ctx, jobject title, jobject subtitle){
+    hanzLog("Menu Init called");
     //Set sub title
     setText(env, title, OBFUSCATE("<b>HanzMod</b>"));
 

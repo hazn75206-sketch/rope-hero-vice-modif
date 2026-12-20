@@ -34,6 +34,10 @@ public class Main {
     }
 
     public static void Start(Context context) {
+        if (context instanceof Activity) {
+            StartWithoutPermission(context);
+            return;
+        }
         CrashHandler.init(context, false);
 
         CheckOverlayPermission(context);
