@@ -15,38 +15,67 @@
 #endif
 
 #if defined(__aarch64__)
-static void *hanz_near_page = NULL;
-static size_t hanz_near_used = 0;
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
 
-static void *hanz_alloc_near(void *target_ptr) {
-    if (hanz_near_page != NULL) {
-        if (hanz_near_used + 16 > 4096) return NULL;
-        long long diff = (long long) ((uintptr_t) hanz_near_page + hanz_near_used) - (long long) (uintptr_t) target_ptr;
-        if (diff > -0x7000000LL && diff < 0x7000000LL) {
-            void *stub = (char *) hanz_near_page + hanz_near_used;
-            hanz_near_used += 16;
-            return stub;
-        }
-        return NULL;
-    }
+static const uintptr_t HANZ_NEAR_LIMIT = 0x7000000ULL;
+static const size_t HANZ_NEAR_PAGE_SIZE = 4096;
+static const size_t HANZ_NEAR_STUB_SIZE = 16;
+static const int HANZ_NEAR_MAX_PAGES = 4;
 
+struct HanzNearPage {
+    uint8_t *base;
+    size_t used;
+};
+
+static HanzNearPage hanz_near_pages[HANZ_NEAR_MAX_PAGES] = {};
+static int hanz_near_page_count = 0;
+
+static bool hanzNearTarget(uintptr_t addr, uintptr_t target) {
+    long long diff = (long long) addr - (long long) target;
+    return diff > -(long long) HANZ_NEAR_LIMIT && diff < (long long) HANZ_NEAR_LIMIT;
+}
+
+static void *hanzMapNearPage(void *target_ptr) {
     uintptr_t target = (uintptr_t) target_ptr;
     uintptr_t base = target & ~(uintptr_t) 0xFFF;
-    for (int i = 1; i <= 112; i++) {
-        for (int sign = -1; sign <= 1; sign += 2) {
-            uintptr_t hint = base + (uintptr_t) (sign * i) * 0x100000ULL;
-            void *p = mmap((void *) hint, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (p == MAP_FAILED) continue;
-            long long diff = (long long) (uintptr_t) p - (long long) target;
-            if (diff > -0x7000000LL && diff < 0x7000000LL) {
-                hanz_near_page = p;
-                hanz_near_used = 16;
-                return p;
+    static const uintptr_t steps[] = {0x100000ULL, 0x10000ULL, 0x1000ULL};
+    for (size_t s = 0; s < sizeof(steps) / sizeof(steps[0]); s++) {
+        uintptr_t step = steps[s];
+        for (uintptr_t off = step; off <= HANZ_NEAR_LIMIT; off += step) {
+            for (int dir = -1; dir <= 1; dir += 2) {
+                uintptr_t hint = (uintptr_t) ((intptr_t) base + (intptr_t) dir * (intptr_t) off);
+                if (hint < 0x10000ULL) continue;
+                void *p = mmap((void *) hint, HANZ_NEAR_PAGE_SIZE,
+                               PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+                if (p == MAP_FAILED) continue;
+                if (hanzNearTarget((uintptr_t) p, target)) return p;
+                munmap(p, HANZ_NEAR_PAGE_SIZE);
             }
-            munmap(p, 4096);
         }
     }
     return NULL;
+}
+
+static void *hanz_alloc_near(void *target_ptr) {
+    uintptr_t target = (uintptr_t) target_ptr;
+    for (int i = 0; i < hanz_near_page_count; i++) {
+        HanzNearPage *page = &hanz_near_pages[i];
+        if (page->used + HANZ_NEAR_STUB_SIZE > HANZ_NEAR_PAGE_SIZE) continue;
+        void *stub = page->base + page->used;
+        if (!hanzNearTarget((uintptr_t) stub, target)) continue;
+        page->used += HANZ_NEAR_STUB_SIZE;
+        return stub;
+    }
+    if (hanz_near_page_count >= HANZ_NEAR_MAX_PAGES) return NULL;
+    void *new_page = hanzMapNearPage(target_ptr);
+    if (new_page == NULL) return NULL;
+    HanzNearPage *page = &hanz_near_pages[hanz_near_page_count++];
+    page->base = (uint8_t *) new_page;
+    page->used = HANZ_NEAR_STUB_SIZE;
+    return new_page;
 }
 
 static void *hanz_make_stub(void *target, void *replace) {
@@ -65,11 +94,19 @@ static void *hanz_make_stub(void *target, void *replace) {
 void hook(void *offset, void* ptr, void **orig)
 {
 #if defined(__aarch64__)
+    if (offset == NULL) {
+        hanzLog("HOOK_SKIP target=null");
+        return;
+    }
     void *replacement = hanz_make_stub(offset, ptr);
-    if (replacement == NULL) replacement = ptr;
+    if (replacement == NULL) {
+        hanzLog("HOOK_SKIP target=%p reason=no_near_stub", offset);
+        return;
+    }
+    long long diff = (long long) ((uintptr_t) replacement - (uintptr_t) offset);
     A64HookFunction(offset, replacement, orig);
-    hanzLog("HOOK target=%p orig=%p mode=%s", offset, orig ? *orig : NULL,
-            replacement == ptr ? "direct" : "near_stub");
+    hanzLog("HOOK target=%p orig=%p mode=near_stub stub=%p diff=%lld",
+            offset, orig ? *orig : NULL, replacement, diff);
 #else
     MSHookFunction(offset, ptr, orig);
 #endif
