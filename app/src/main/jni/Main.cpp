@@ -99,14 +99,29 @@ static bool hanzItemIdContains(void *itemId, const char *needle) {
     return false;
 }
 
+static bool hanzItemIdStartsWith(void *itemId, const char *prefix) {
+    if (itemId == NULL || prefix == NULL) return false;
+    int32_t len = *reinterpret_cast<int32_t *>(reinterpret_cast<uint8_t *>(itemId) + 0x10);
+    if (len <= 0 || len > 128) return false;
+    const uint16_t *chars = reinterpret_cast<const uint16_t *>(reinterpret_cast<uint8_t *>(itemId) + 0x14);
+    size_t plen = strlen(prefix);
+    if (plen == 0 || (size_t) len < plen) return false;
+    for (size_t i = 0; i < plen; i++) {
+        uint16_t c = chars[i];
+        char p = prefix[i];
+        if (c >= 'A' && c <= 'Z') c = (uint16_t) (c + 32);
+        if (p >= 'A' && p <= 'Z') p = (char) (p + 32);
+        if ((char) c != p) return false;
+    }
+    return true;
+}
+
 static bool hanzItemIdIsCurrency(void *itemId) {
-    return hanzItemIdContains(itemId, "money") ||
-           hanzItemIdContains(itemId, "gem") ||
-           hanzItemIdContains(itemId, "coin") ||
-           hanzItemIdContains(itemId, "token") ||
-           hanzItemIdContains(itemId, "currency") ||
-           hanzItemIdContains(itemId, "cash") ||
-           hanzItemIdContains(itemId, "gold");
+    return hanzItemIdStartsWith(itemId, "currency/");
+}
+
+static bool hanzItemIdIsStat(void *itemId) {
+    return hanzItemIdStartsWith(itemId, "stat/");
 }
 
 static uint32_t hanzItemIdHash(void *itemId) {
@@ -125,6 +140,12 @@ static void hanzLogItemIdOnce(const char *where, void *itemId) {
     static volatile int seenCount = 0;
     uint32_t h = hanzItemIdHash(itemId);
     if (h == 0) return;
+    if (where != NULL) {
+        for (size_t i = 0; where[i] != '\0'; i++) {
+            h ^= (uint8_t) where[i];
+            h *= 16777619u;
+        }
+    }
     int count = seenCount;
     if (count > 64) count = 64;
     for (int i = 0; i < count; i++) {
@@ -135,7 +156,7 @@ static void hanzLogItemIdOnce(const char *where, void *itemId) {
     seen[idx] = h;
     char buf[160];
     if (!hanzItemIdToAscii(itemId, buf, sizeof(buf))) return;
-    hanzLog("STORAGE_ID %s id='%s'", where, buf);
+    hanzLog("STORAGE_ID %s id='%s'", where ? where : "?", buf);
 }
 
 static bool hanzResourceUnlimited(void *itemId) {
@@ -144,6 +165,7 @@ static bool hanzResourceUnlimited(void *itemId) {
         hanzMark("ShopFree");
         return true;
     }
+    if (!hanzItemIdIsCurrency(itemId)) return false;
     if (MoneyToggle.value && (hanzItemIdContains(itemId, "money") ||
                               hanzItemIdContains(itemId, "cash") ||
                               hanzItemIdContains(itemId, "gold"))) {
@@ -454,7 +476,8 @@ void ChangeItemCount(void *instance, void *itemId, int amount, void *track, bool
 
 bool (*old_IsItemBought)(void *instance, void *itemId);
 bool IsItemBought(void *instance, void *itemId) {
-    if (instance != NULL && itemId != NULL && ShopFreeToggle.value && !hanzItemIdIsCurrency(itemId)) {
+    if (instance != NULL && itemId != NULL && ShopFreeToggle.value &&
+        !hanzItemIdIsCurrency(itemId) && !hanzItemIdIsStat(itemId)) {
         hanzMark("ShopFree");
         hanzLogItemIdOnce("IsItemBought", itemId);
         return true;
@@ -464,7 +487,8 @@ bool IsItemBought(void *instance, void *itemId) {
 
 bool (*old_IsItemUnlocked)(void *instance, void *itemId);
 bool IsItemUnlocked(void *instance, void *itemId) {
-    if (instance != NULL && itemId != NULL && ShopFreeToggle.value && !hanzItemIdIsCurrency(itemId)) {
+    if (instance != NULL && itemId != NULL && ShopFreeToggle.value &&
+        !hanzItemIdIsCurrency(itemId) && !hanzItemIdIsStat(itemId)) {
         hanzMark("ShopFree");
         hanzLogItemIdOnce("IsItemUnlocked", itemId);
         return true;
