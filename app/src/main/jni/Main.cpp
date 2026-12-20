@@ -18,36 +18,45 @@
 
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
+#include "Includes/HanzLog.h"
 #include "Includes/Macros.h"
 
-bool FireToggle = false;
-bool PrecisionToggle = false;
-bool AmmoToggle = false;
-bool DamageToggle = false;
-bool ReloadToggle = false;
-bool ExplosiveToggle = false;
-bool SpToggle = false;
-bool LevelToggle = false;
-bool ExpToggle = false;
-bool ScoreToggle = false;
-bool HeliToggle = false;
-bool GhostToggle = false;
-bool ArmorToggle = false;
-bool StaminaToggle = false;
-bool GemsToggle = false;
-bool MoneyToggle = false;
-bool RemovePoliceToggle = false;
-bool RewardExpToggle = false;
-bool GodToggle = false;
+struct HanzToggle {
+    const char *name;
+    volatile bool value;
+    HanzToggle(const char *n) : name(n), value(false) {}
+    HanzToggle &operator=(bool v) { value = v; return *this; }
+    operator bool() const { hanzMark(name); return value; }
+};
+
+HanzToggle FireToggle("Fire");
+HanzToggle PrecisionToggle("Precision");
+HanzToggle AmmoToggle("Ammo");
+HanzToggle DamageToggle("Damage");
+HanzToggle ReloadToggle("Reload");
+HanzToggle ExplosiveToggle("Explosive");
+HanzToggle SpToggle("SkillPoints");
+HanzToggle LevelToggle("Level");
+HanzToggle ExpToggle("Exp");
+HanzToggle ScoreToggle("Score");
+HanzToggle HeliToggle("Heli");
+HanzToggle GhostToggle("Ghost");
+HanzToggle ArmorToggle("Armor");
+HanzToggle StaminaToggle("Stamina");
+HanzToggle GemsToggle("Gems");
+HanzToggle MoneyToggle("Money");
+HanzToggle RemovePoliceToggle("RemovePolice");
+HanzToggle RewardExpToggle("RewardExp");
+HanzToggle GodToggle("God");
 int SpeedValue = 0;
 int JumpValue = 0;
-bool NoShootToggle = false;
-bool RicoToggle = false;
-bool UnderwaterToggle = false;
-bool FriendsGodToggle = false;
-bool DriveUnderwaterToggle = false;
-bool PoliceStarsToggle = false;
-bool FeetToggle = false;
+HanzToggle NoShootToggle("NoShoot");
+HanzToggle RicoToggle("Rico");
+HanzToggle UnderwaterToggle("Underwater");
+HanzToggle FriendsGodToggle("FriendsGod");
+HanzToggle DriveUnderwaterToggle("DriveUnderwater");
+HanzToggle PoliceStarsToggle("PoliceStars");
+HanzToggle FeetToggle("Feet");
 
 float (*old_Fire)(void *instance);
 float Fire(void *instance) {
@@ -221,7 +230,10 @@ bool PlayerImmortal(void *instance) {
 
 void (*old_SetAdditionalSpeed)(void *instance, float value);
 void SetAdditionalSpeed(void *instance, float value) {
-    if (instance != NULL && SpeedValue > 0) value = (float) SpeedValue;
+    if (instance != NULL && SpeedValue > 0) {
+        hanzMark("WalkSpeed");
+        value = (float) SpeedValue;
+    }
     return old_SetAdditionalSpeed(instance, value);
 }
 
@@ -234,6 +246,7 @@ struct Vector3 {
 void (*old_OnJump)(void *instance, Vector3 *velocity);
 void OnJump(void *instance, Vector3 *velocity) {
     if (instance != NULL && JumpValue > 0) {
+        hanzMark("Jump");
         *((float *) ((uintptr_t) instance + 0xAC)) = (float) JumpValue;
         if (velocity != NULL) velocity->y = (float) JumpValue;
     }
@@ -242,7 +255,10 @@ void OnJump(void *instance, Vector3 *velocity) {
 
 void (*old_SetAdditionalJumpForce)(void *instance, float value);
 void SetAdditionalJumpForce(void *instance, float value) {
-    if (instance != NULL && JumpValue > 0) value = (float) JumpValue;
+    if (instance != NULL && JumpValue > 0) {
+        hanzMark("Jump");
+        value = (float) JumpValue;
+    }
     return old_SetAdditionalJumpForce(instance, value);
 }
 
@@ -294,14 +310,71 @@ bool SkipAim(void *instance) {
     return old_SkipAim(instance);
 }
 
+static void hanzLogHookSymbols() {
+    struct HanzHookSymbol {
+        const char *name;
+        void *addr;
+    };
+    HanzHookSymbol syms[] = {
+        {"Fire", (void *) Fire},
+        {"Precision", (void *) Precision},
+        {"CartridgeAmmo", (void *) CartridgeAmmo},
+        {"AmmoCount", (void *) AmmoCount},
+        {"MaxAmmo", (void *) MaxAmmo},
+        {"Damage", (void *) Damage},
+        {"ReloadSpeed", (void *) ReloadSpeed},
+        {"ExplosiveChance", (void *) ExplosiveChance},
+        {"SkillPoints", (void *) SkillPoints},
+        {"Level", (void *) Level},
+        {"ExpLevel", (void *) ExpLevel},
+        {"RewardExp", (void *) RewardExp},
+        {"RecordScore", (void *) RecordScore},
+        {"Gems", (void *) Gems},
+        {"Money", (void *) Money},
+        {"NeedSpawnHeli", (void *) NeedSpawnHeli},
+        {"NpcCount", (void *) NpcCount},
+        {"PedestrianCount", (void *) PedestrianCount},
+        {"PlayerArmor", (void *) PlayerArmor},
+        {"PlayerMaxArmor", (void *) PlayerMaxArmor},
+        {"FreezeStamina", (void *) FreezeStamina},
+        {"ProcessStamina", (void *) ProcessStamina},
+        {"PoliceNpcCount", (void *) PoliceNpcCount},
+        {"PoliceHeliCount", (void *) PoliceHeliCount},
+        {"CollectionExp", (void *) CollectionExp},
+        {"CollectionContainerExp", (void *) CollectionContainerExp},
+        {"PlayerGodMode", (void *) PlayerGodMode},
+        {"PlayerImmortal", (void *) PlayerImmortal},
+        {"SetAdditionalSpeed", (void *) SetAdditionalSpeed},
+        {"OnJump", (void *) OnJump},
+        {"SetAdditionalJumpForce", (void *) SetAdditionalJumpForce},
+        {"IsAvailableToShoot", (void *) IsAvailableToShoot},
+        {"CartridgeClipSize", (void *) CartridgeClipSize},
+        {"TotalAmmo", (void *) TotalAmmo},
+        {"CanShootUnderwater", (void *) CanShootUnderwater},
+        {"MateGodMode", (void *) MateGodMode},
+        {"DriveUnderwater", (void *) DriveUnderwater},
+        {"CriminalStars", (void *) CriminalStars},
+        {"SkipAim", (void *) SkipAim},
+    };
+
+    for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); i++) {
+        hanzLog("FUNC %s %p", syms[i].name, syms[i].addr);
+    }
+}
+
 void *hack_thread(void *) {
-    LOGI(OBFUSCATE("HanzMod thread created"));
+    hanzInitLog();
+    hanzLog("HanzMod thread created build=%s %s", __DATE__, __TIME__);
+    hanzLogHookSymbols();
 
     do {
         sleep(1);
     } while (!isLibraryLoaded(targetLibName));
 
-    LOGI(OBFUSCATE("%s has been loaded"), (const char *) targetLibName);
+    hanzRefreshLibs();
+    hanzLog("TARGET loaded %s base=%p end=%p", (const char *) targetLibName,
+            (void *) g_hanz_target_base, (void *) g_hanz_target_end);
+    hanzLog("HOOKS_BEGIN");
 
 #if defined(__aarch64__)
     HOOK_LIB("libil2cpp.so", "0x25AD3B4", Fire, old_Fire);
@@ -344,6 +417,7 @@ void *hack_thread(void *) {
     HOOK_LIB("libil2cpp.so", "0x259A7C8", CriminalStars, old_CriminalStars);
     HOOK_LIB("libil2cpp.so", "0x25AD55C", SkipAim, old_SkipAim);
     LOGI(OBFUSCATE("HanzMod hooks installed"));
+    hanzLog("HOOKS_DONE");
 #endif
 
     return NULL;
@@ -402,8 +476,12 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
              jint featNum, jstring featName, jint value,
              jboolean boolean, jstring str) {
 
+    const char *featNameChars = env->GetStringUTFChars(featName, 0);
+    hanzLog("FEATURE num=%d name=%s value=%d bool=%d", featNum,
+            featNameChars ? featNameChars : "?", value, (int) boolean);
     LOGD(OBFUSCATE("HanzMod feature: %d - %s | Value: = %d | Bool: = %d"), featNum,
-         env->GetStringUTFChars(featName, 0), value, boolean);
+         featNameChars ? featNameChars : "?", value, boolean);
+    if (featNameChars) env->ReleaseStringUTFChars(featName, featNameChars);
 
     switch (featNum) {
         case 0: FireToggle = boolean; break;
@@ -440,10 +518,25 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
         case 26: PoliceStarsToggle = boolean; break;
         case 27: FeetToggle = boolean; break;
     }
+    hanzLog("STATE fire=%d prec=%d ammo=%d dmg=%d reload=%d expl=%d sp=%d level=%d exp=%d score=%d "
+            "heli=%d ghost=%d armor=%d stamina=%d gems=%d money=%d rmPolice=%d rewardExp=%d god=%d "
+            "speed=%d jump=%d noShoot=%d rico=%d underwater=%d friendsGod=%d driveUnderwater=%d "
+            "stars=%d feet=%d",
+            (int) FireToggle.value, (int) PrecisionToggle.value, (int) AmmoToggle.value,
+            (int) DamageToggle.value, (int) ReloadToggle.value, (int) ExplosiveToggle.value,
+            (int) SpToggle.value, (int) LevelToggle.value, (int) ExpToggle.value,
+            (int) ScoreToggle.value, (int) HeliToggle.value, (int) GhostToggle.value,
+            (int) ArmorToggle.value, (int) StaminaToggle.value, (int) GemsToggle.value,
+            (int) MoneyToggle.value, (int) RemovePoliceToggle.value, (int) RewardExpToggle.value,
+            (int) GodToggle.value, SpeedValue, JumpValue, (int) NoShootToggle.value,
+            (int) RicoToggle.value, (int) UnderwaterToggle.value, (int) FriendsGodToggle.value,
+            (int) DriveUnderwaterToggle.value, (int) PoliceStarsToggle.value, (int) FeetToggle.value);
 }
 
 __attribute__((constructor))
 void lib_main() {
+    hanzInitLog();
+    hanzLog("lib_main constructor target=%s", (const char *) targetLibName);
     pthread_t ptid;
     pthread_create(&ptid, NULL, hack_thread, NULL);
 }

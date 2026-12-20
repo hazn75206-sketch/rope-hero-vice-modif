@@ -68,16 +68,18 @@ public final class CrashHandler {
                 Log.e("AppCrash", "Try saving log");
 
                 final String time = new SimpleDateFormat("yyyy_MM_dd-HH_mm_ss").format(new Date());
-                String fileName = "mod_menu_crash_" + time + ".txt";
-                String dirName;
+                String fileName = "hanzmod_java_crash_" + time + ".txt";
 
-                if (Build.VERSION.SDK_INT >= 30) { //Android R. AIDE didn't support Build.VERSION_CODES.R
-                    dirName = "/storage/emulated/0/Documents/";
-                } else {
-                    dirName = String.valueOf(app.getExternalFilesDir(null));
+                File crashDir = new File("/storage/emulated/0/Android/media/" + app.getPackageName() + "/HanzMod");
+                if (!crashDir.exists()) crashDir.mkdirs();
+                if (!crashDir.isDirectory() || !crashDir.canWrite()) {
+                    File extDir = app.getExternalFilesDir(null);
+                    if (extDir == null) extDir = app.getFilesDir();
+                    crashDir = new File(extDir, "HanzMod");
+                    if (!crashDir.exists()) crashDir.mkdirs();
                 }
 
-                File crashFile = new File(dirName, fileName);
+                File crashFile = new File(crashDir, fileName);
 
                 String versionName = "unknown";
                 long versionCode = 0;
@@ -107,10 +109,12 @@ public final class CrashHandler {
                 devInfo.append("Android SDK        : ").append(Build.VERSION.SDK_INT).append("\n");
                 devInfo.append("App VersionName    : ").append(versionName).append("\n");
                 devInfo.append("App VersionCode    : ").append(versionCode).append("\n");
+                devInfo.append("Crash File         : ").append(crashFile.getAbsolutePath()).append("\n");
                 devInfo.append("************* Crash Head ****************\n");
                 devInfo.append("\n").append(fullStackTrace);
 
                 String errorLog = devInfo.toString();
+                Log.e("AppCrash", errorLog);
 
                 try {
                     writeFile(crashFile, errorLog);
@@ -118,7 +122,7 @@ public final class CrashHandler {
                 }
 
                 Toast.makeText(app, "Game has crashed unexpectedly", Toast.LENGTH_LONG).show();
-                Toast.makeText(app, "Log saved to: " + String.valueOf(crashFile).replace("/storage/emulated/0/", ""), Toast.LENGTH_LONG).show();
+                Toast.makeText(app, "HanzMod log saved to: " + crashDir.getAbsolutePath(), Toast.LENGTH_LONG).show();
 
                 Log.e("AppCrash", "Done");
 

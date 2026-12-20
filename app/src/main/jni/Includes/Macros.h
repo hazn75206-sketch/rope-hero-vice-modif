@@ -68,6 +68,8 @@ void hook(void *offset, void* ptr, void **orig)
     void *replacement = hanz_make_stub(offset, ptr);
     if (replacement == NULL) replacement = ptr;
     A64HookFunction(offset, replacement, orig);
+    hanzLog("HOOK target=%p orig=%p mode=%s", offset, orig ? *orig : NULL,
+            replacement == ptr ? "direct" : "near_stub");
 #else
     MSHookFunction(offset, ptr, orig);
 #endif
