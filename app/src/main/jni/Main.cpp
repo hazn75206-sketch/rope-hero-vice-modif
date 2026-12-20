@@ -213,6 +213,12 @@ bool PlayerGodMode(void *instance) {
     return old_PlayerGodMode(instance);
 }
 
+bool (*old_PlayerImmortal)(void *instance);
+bool PlayerImmortal(void *instance) {
+    if (instance != NULL && GodToggle) return true;
+    return old_PlayerImmortal(instance);
+}
+
 void (*old_SetAdditionalSpeed)(void *instance, float value);
 void SetAdditionalSpeed(void *instance, float value) {
     if (instance != NULL && SpeedValue > 0) value = (float) SpeedValue;
@@ -227,7 +233,10 @@ struct Vector3 {
 
 void (*old_OnJump)(void *instance, Vector3 *velocity);
 void OnJump(void *instance, Vector3 *velocity) {
-    if (instance != NULL && JumpValue > 0 && velocity != NULL) velocity->y = (float) JumpValue;
+    if (instance != NULL && JumpValue > 0) {
+        *((float *) ((uintptr_t) instance + 0xAC)) = (float) JumpValue;
+        if (velocity != NULL) velocity->y = (float) JumpValue;
+    }
     return old_OnJump(instance, velocity);
 }
 
@@ -322,6 +331,7 @@ void *hack_thread(void *) {
     HOOK_LIB("libil2cpp.so", "0x24456BC", CollectionExp, old_CollectionExp);
     HOOK_LIB("libil2cpp.so", "0x244577C", CollectionContainerExp, old_CollectionContainerExp);
     HOOK_LIB("libil2cpp.so", "0x26C53FC", PlayerGodMode, old_PlayerGodMode);
+    HOOK_LIB("libil2cpp.so", "0x261044C", PlayerImmortal, old_PlayerImmortal);
     HOOK_LIB("libil2cpp.so", "0x27A43BC", SetAdditionalSpeed, old_SetAdditionalSpeed);
     HOOK_LIB("libil2cpp.so", "0x27A50C8", OnJump, old_OnJump);
     HOOK_LIB("libil2cpp.so", "0x263D858", SetAdditionalJumpForce, old_SetAdditionalJumpForce);
