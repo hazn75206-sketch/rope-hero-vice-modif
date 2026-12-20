@@ -223,104 +223,47 @@ float Precision(void *instance) {
     return old_Precision(instance);
 }
 
-int (*old_CartridgeAmmo)(void *instance);
-int CartridgeAmmo(void *instance) {
-    if (instance != NULL && AmmoToggle) return 999999999;
-    return old_CartridgeAmmo(instance);
-}
-
-int (*old_AmmoCount)(void *instance);
-int AmmoCount(void *instance) {
-    if (instance != NULL && AmmoToggle) return 999999999;
-    return old_AmmoCount(instance);
-}
-
-int (*old_MaxAmmo)(void *instance);
-int MaxAmmo(void *instance) {
-    if (instance != NULL && AmmoToggle) return 999999999;
-    return old_MaxAmmo(instance);
-}
+static void hanzAmmoEnsureDefault(void *control, int minLoaded, bool reserveOnly);
 
 int (*old_LoadedAmmo)(void *instance);
 int LoadedAmmo(void *instance) {
     hanzRememberWeaponControl(instance);
     if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoLoaded");
-        return 999999999;
+        hanzAmmoEnsureDefault(instance, 1, false);
     }
     return old_LoadedAmmo(instance);
 }
 
-void (*old_SetCartridgeAmmo)(void *instance, int value);
-void SetCartridgeAmmo(void *instance, int value) {
+bool (*old_WeaponAvailableToShoot)(void *instance);
+bool WeaponAvailableToShoot(void *instance) {
     if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoSet");
-        value = 999999999;
+        hanzAmmoEnsureDefault(instance, 1, false);
     }
-    old_SetCartridgeAmmo(instance, value);
+    return old_WeaponAvailableToShoot(instance);
 }
 
-void (*old_SetAmmoCount)(void *instance, int value);
-void SetAmmoCount(void *instance, int value) {
+bool (*old_StartReloading)(void *instance);
+bool StartReloading(void *instance) {
     if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoCountSet");
-        value = 999999999;
+        hanzAmmoEnsureDefault(instance, 1, true);
     }
-    old_SetAmmoCount(instance, value);
-}
-
-int (*old_RangeCartridgeAmmo)(void *instance);
-int RangeCartridgeAmmo(void *instance) {
-    if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoConfig");
-        return 999999999;
+    bool ok = old_StartReloading(instance);
+    if (ok && instance != NULL && AmmoToggle.value) {
+        hanzAmmoEnsureDefault(instance, 1, true);
     }
-    return old_RangeCartridgeAmmo(instance);
-}
-
-void (*old_SetRangeCartridgeAmmo)(void *instance, int value);
-void SetRangeCartridgeAmmo(void *instance, int value) {
-    if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoConfigSet");
-        value = 999999999;
-    }
-    old_SetRangeCartridgeAmmo(instance, value);
+    return ok;
 }
 
 bool (*old_DecreaseAmmo)(void *instance, int value);
 bool DecreaseAmmo(void *instance, int value) {
     if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoDec");
-        return true;
+        hanzAmmoEnsureDefault(instance, value, false);
     }
-    return old_DecreaseAmmo(instance, value);
-}
-
-bool (*old_DecreaseAmmoKinetic)(void *instance, int value);
-bool DecreaseAmmoKinetic(void *instance, int value) {
-    if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoDecKinetic");
-        return true;
+    bool ok = old_DecreaseAmmo(instance, value);
+    if (ok && instance != NULL && AmmoToggle.value) {
+        hanzAmmoEnsureDefault(instance, 1, false);
     }
-    return old_DecreaseAmmoKinetic(instance, value);
-}
-
-int (*old_LoadedAmmoAbility)(void *instance);
-int LoadedAmmoAbility(void *instance) {
-    if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoAbility");
-        return 999999999;
-    }
-    return old_LoadedAmmoAbility(instance);
-}
-
-bool (*old_DecreaseAmmoAbility)(void *instance, int value);
-bool DecreaseAmmoAbility(void *instance, int value) {
-    if (instance != NULL && AmmoToggle.value) {
-        hanzMark("AmmoAbilityDec");
-        return true;
-    }
-    return old_DecreaseAmmoAbility(instance, value);
+    return ok;
 }
 
 float (*old_Damage)(void *instance);
@@ -513,21 +456,6 @@ bool IsAvailableToShoot(void *instance, void *weaponConfig) {
     return old_IsAvailableToShoot(instance, weaponConfig);
 }
 
-int (*old_CartridgeClipSize)(void *instance);
-int CartridgeClipSize(void *instance) {
-    if (instance != NULL && RicoToggle) return 256;
-    return old_CartridgeClipSize(instance);
-}
-
-int (*old_TotalAmmo)(void *instance);
-int TotalAmmo(void *instance) {
-    if (instance != NULL && (RicoToggle || AmmoToggle.value)) {
-        hanzMark("TotalAmmo");
-        return 999999999;
-    }
-    return old_TotalAmmo(instance);
-}
-
 bool (*old_CanShootUnderwater)(void *instance);
 bool CanShootUnderwater(void *instance) {
     if (instance != NULL && UnderwaterToggle) return true;
@@ -639,6 +567,27 @@ static inline T hanz_fn(uint64_t offset) {
 static inline bool hanzPtrOk(void *p) {
     uintptr_t v = (uintptr_t) p;
     return v >= 0x10000ULL && v < 0x0001000000000000ULL && (v & 7u) == 0;
+}
+
+static const int HANZ_AMMO_TOP = 999999;
+static const int HANZ_AMMO_LOW = 1000;
+
+static void hanzAmmoEnsureDefault(void *control, int minLoaded, bool reserveOnly) {
+    if (!AmmoToggle.value || g_hanz_il2cpp == 0 || !hanzPtrOk(control)) return;
+    void *resultingWeapon = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(control) + 0x130);
+    if (!hanzPtrOk(resultingWeapon)) return;
+    int reserve = hanz_fn<int (*)(void *)>(0x25AD464ULL)(resultingWeapon);
+    int loaded = hanz_fn<int (*)(void *)>(0x25AD49CULL)(resultingWeapon);
+    bool changed = false;
+    if (reserve < HANZ_AMMO_LOW) {
+        hanz_fn<void (*)(void *, int)>(0x25AD480ULL)(resultingWeapon, HANZ_AMMO_TOP);
+        changed = true;
+    }
+    if (!reserveOnly && (loaded < HANZ_AMMO_LOW || loaded < minLoaded)) {
+        hanz_fn<void (*)(void *, int)>(0x25AD4B8ULL)(resultingWeapon, HANZ_AMMO_TOP);
+        changed = true;
+    }
+    if (changed) hanzMark("AmmoRefill");
 }
 
 static inline bool hanzFinite(float v) {
@@ -951,8 +900,19 @@ static void hanzUpdateGameState() {
     if (size > 128) size = 128;
     uint8_t *data = reinterpret_cast<uint8_t *>(items) + 0x20;
 
+    int playerId = 0;
+    void *playerTransform = NULL;
+    void *playerManager = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(manager) + 0xD0);
+    if (hanzPtrOk(playerManager)) {
+        int pid = hanz_fn<int (*)(void *)>(0x260FF04ULL)(playerManager);
+        if (pid > 0) playerId = pid;
+        void *pt = hanz_fn<void *(*)(void *)>(0x260BFC4ULL)(playerManager);
+        if (hanzUnityObjAlive(pt)) playerTransform = pt;
+    }
+
     HanzTargetInfo targets[64];
     int targetCount = 0;
+    int skippedSelf = 0;
     float projH = sh > 0 ? (float) sh : 1080.0f;
     float checkW = sw > 0 ? (float) sw : 1920.0f;
     float checkH = sh > 0 ? (float) sh : 1080.0f;
@@ -962,6 +922,10 @@ static void hanzUpdateGameState() {
         int id = *reinterpret_cast<int *>(entry);
         void *transform = *reinterpret_cast<void **>(entry + 0x8);
         if (id <= 0 || !hanzUnityObjAlive(transform)) continue;
+        if ((playerId > 0 && id == playerId) || (playerTransform != NULL && transform == playerTransform)) {
+            skippedSelf++;
+            continue;
+        }
         HanzVec3 pos = hanzTransformPos(transform);
         if (!hanzFinite(pos.x) || !hanzFinite(pos.y) || !hanzFinite(pos.z)) continue;
 
@@ -1054,7 +1018,8 @@ static void hanzUpdateGameState() {
     if (diag) {
         lastDiagNs = nowNs;
         int firstId = targetCount > 0 ? targets[0].id : 0;
-        hanzLog("TARGETS count=%d size=%d arr=%d firstId=%d", targetCount, size, arrLen, firstId);
+        hanzLog("TARGETS count=%d size=%d arr=%d firstId=%d skippedSelf=%d playerId=%d playerPtr=%p",
+                targetCount, size, arrLen, firstId, skippedSelf, playerId, playerTransform);
     }
 
     int lockedIndex = -1;
@@ -1236,18 +1201,10 @@ static void hanzLogHookSymbols() {
     HanzHookSymbol syms[] = {
         {"Fire", (void *) Fire},
         {"Precision", (void *) Precision},
-        {"CartridgeAmmo", (void *) CartridgeAmmo},
-        {"AmmoCount", (void *) AmmoCount},
-        {"MaxAmmo", (void *) MaxAmmo},
         {"LoadedAmmo", (void *) LoadedAmmo},
-        {"SetCartridgeAmmo", (void *) SetCartridgeAmmo},
-        {"SetAmmoCount", (void *) SetAmmoCount},
-        {"RangeCartridgeAmmo", (void *) RangeCartridgeAmmo},
-        {"SetRangeCartridgeAmmo", (void *) SetRangeCartridgeAmmo},
+        {"WeaponAvailableToShoot", (void *) WeaponAvailableToShoot},
+        {"StartReloading", (void *) StartReloading},
         {"DecreaseAmmo", (void *) DecreaseAmmo},
-        {"DecreaseAmmoKinetic", (void *) DecreaseAmmoKinetic},
-        {"LoadedAmmoAbility", (void *) LoadedAmmoAbility},
-        {"DecreaseAmmoAbility", (void *) DecreaseAmmoAbility},
         {"Damage", (void *) Damage},
         {"ReloadSpeed", (void *) ReloadSpeed},
         {"ExplosiveChance", (void *) ExplosiveChance},
@@ -1275,8 +1232,6 @@ static void hanzLogHookSymbols() {
         {"OnJump", (void *) OnJump},
         {"SetAdditionalJumpForce", (void *) SetAdditionalJumpForce},
         {"IsAvailableToShoot", (void *) IsAvailableToShoot},
-        {"CartridgeClipSize", (void *) CartridgeClipSize},
-        {"TotalAmmo", (void *) TotalAmmo},
         {"CanShootUnderwater", (void *) CanShootUnderwater},
         {"MateGodMode", (void *) MateGodMode},
         {"DriveUnderwater", (void *) DriveUnderwater},
@@ -1325,18 +1280,10 @@ void *hack_thread(void *) {
 #if defined(__aarch64__)
     HOOK_LIB("libil2cpp.so", "0x25AD3B4", Fire, old_Fire);
     HOOK_LIB("libil2cpp.so", "0x25AD3C4", Precision, old_Precision);
-    HOOK_LIB("libil2cpp.so", "0x25AD464", CartridgeAmmo, old_CartridgeAmmo);
-    HOOK_LIB("libil2cpp.so", "0x25AD49C", AmmoCount, old_AmmoCount);
-    HOOK_LIB("libil2cpp.so", "0x23E2D14", MaxAmmo, old_MaxAmmo);
     HOOK_LIB("libil2cpp.so", "0x25BC174", LoadedAmmo, old_LoadedAmmo);
-    HOOK_LIB("libil2cpp.so", "0x25AD480", SetCartridgeAmmo, old_SetCartridgeAmmo);
-    HOOK_LIB("libil2cpp.so", "0x25AD4B8", SetAmmoCount, old_SetAmmoCount);
-    HOOK_LIB("libil2cpp.so", "0x23E2D9C", RangeCartridgeAmmo, old_RangeCartridgeAmmo);
-    HOOK_LIB("libil2cpp.so", "0x23E2DB8", SetRangeCartridgeAmmo, old_SetRangeCartridgeAmmo);
+    HOOK_LIB("libil2cpp.so", "0x25BC2E0", WeaponAvailableToShoot, old_WeaponAvailableToShoot);
+    HOOK_LIB("libil2cpp.so", "0x25BC558", StartReloading, old_StartReloading);
     HOOK_LIB("libil2cpp.so", "0x25B4258", DecreaseAmmo, old_DecreaseAmmo);
-    HOOK_LIB("libil2cpp.so", "0x25B4034", DecreaseAmmoKinetic, old_DecreaseAmmoKinetic);
-    HOOK_LIB("libil2cpp.so", "0x25A3500", LoadedAmmoAbility, old_LoadedAmmoAbility);
-    HOOK_LIB("libil2cpp.so", "0x25A34F8", DecreaseAmmoAbility, old_DecreaseAmmoAbility);
     HOOK_LIB("libil2cpp.so", "0x25AD5F4", Damage, old_Damage);
     HOOK_LIB("libil2cpp.so", "0x25AD3E4", ReloadSpeed, old_ReloadSpeed);
     HOOK_LIB("libil2cpp.so", "0x25AD434", ExplosiveChance, old_ExplosiveChance);
@@ -1364,8 +1311,6 @@ void *hack_thread(void *) {
     HOOK_LIB("libil2cpp.so", "0x27A50C8", OnJump, old_OnJump);
     HOOK_LIB("libil2cpp.so", "0x263D858", SetAdditionalJumpForce, old_SetAdditionalJumpForce);
     HOOK_LIB("libil2cpp.so", "0x26528BC", IsAvailableToShoot, old_IsAvailableToShoot);
-    HOOK_LIB("libil2cpp.so", "0x25BA720", CartridgeClipSize, old_CartridgeClipSize);
-    HOOK_LIB("libil2cpp.so", "0x25AFA1C", TotalAmmo, old_TotalAmmo);
     HOOK_LIB("libil2cpp.so", "0x25AD56C", CanShootUnderwater, old_CanShootUnderwater);
     HOOK_LIB("libil2cpp.so", "0x26C5428", MateGodMode, old_MateGodMode);
     HOOK_LIB("libil2cpp.so", "0x24821C4", DriveUnderwater, old_DriveUnderwater);
@@ -1489,7 +1434,6 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
         case 20: if (value >= 0) JumpValue = value; break;
         case 21: NoShootToggle = boolean; break;
         case 22:
-            RicoToggle = boolean;
             AmmoToggle = boolean;
             ReloadToggle = boolean;
             ExplosiveToggle = boolean;
