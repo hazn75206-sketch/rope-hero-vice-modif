@@ -57,6 +57,121 @@ HanzToggle FriendsGodToggle("FriendsGod");
 HanzToggle DriveUnderwaterToggle("DriveUnderwater");
 HanzToggle PoliceStarsToggle("PoliceStars");
 HanzToggle FeetToggle("Feet");
+HanzToggle ShopFreeToggle("ShopFree");
+
+static bool hanzItemIdToAscii(void *itemId, char *out, size_t outSize) {
+    if (itemId == NULL || out == NULL || outSize < 2) return false;
+    int32_t len = *reinterpret_cast<int32_t *>(reinterpret_cast<uint8_t *>(itemId) + 0x10);
+    if (len <= 0 || len > 128) return false;
+    const uint16_t *chars = reinterpret_cast<const uint16_t *>(reinterpret_cast<uint8_t *>(itemId) + 0x14);
+    size_t n = (size_t) len;
+    if (n >= outSize) n = outSize - 1;
+    for (size_t i = 0; i < n; i++) {
+        uint16_t c = chars[i];
+        if (c >= 'A' && c <= 'Z') c = (uint16_t) (c + 32);
+        out[i] = (c >= 32 && c < 127) ? (char) c : '?';
+    }
+    out[n] = '\0';
+    return true;
+}
+
+static bool hanzItemIdContains(void *itemId, const char *needle) {
+    if (itemId == NULL || needle == NULL) return false;
+    int32_t len = *reinterpret_cast<int32_t *>(reinterpret_cast<uint8_t *>(itemId) + 0x10);
+    if (len <= 0 || len > 128) return false;
+    const uint16_t *chars = reinterpret_cast<const uint16_t *>(reinterpret_cast<uint8_t *>(itemId) + 0x14);
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || (size_t) len < nlen) return false;
+    for (int32_t i = 0; i <= len - (int32_t) nlen; i++) {
+        bool match = true;
+        for (size_t j = 0; j < nlen; j++) {
+            uint16_t c = chars[i + (int32_t) j];
+            char n = needle[j];
+            if (c >= 'A' && c <= 'Z') c = (uint16_t) (c + 32);
+            if (n >= 'A' && n <= 'Z') n = (char) (n + 32);
+            if ((char) c != n) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+static bool hanzItemIdIsCurrency(void *itemId) {
+    return hanzItemIdContains(itemId, "money") ||
+           hanzItemIdContains(itemId, "gem") ||
+           hanzItemIdContains(itemId, "coin") ||
+           hanzItemIdContains(itemId, "token") ||
+           hanzItemIdContains(itemId, "currency") ||
+           hanzItemIdContains(itemId, "cash") ||
+           hanzItemIdContains(itemId, "gold");
+}
+
+static uint32_t hanzItemIdHash(void *itemId) {
+    char buf[160];
+    if (!hanzItemIdToAscii(itemId, buf, sizeof(buf))) return 0;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; buf[i] != '\0'; i++) {
+        h ^= (uint8_t) buf[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void hanzLogItemIdOnce(const char *where, void *itemId) {
+    static uint32_t seen[64];
+    static volatile int seenCount = 0;
+    uint32_t h = hanzItemIdHash(itemId);
+    if (h == 0) return;
+    int count = seenCount;
+    if (count > 64) count = 64;
+    for (int i = 0; i < count; i++) {
+        if (seen[i] == h) return;
+    }
+    int idx = __sync_fetch_and_add(&seenCount, 1);
+    if (idx >= 64) return;
+    seen[idx] = h;
+    char buf[160];
+    if (!hanzItemIdToAscii(itemId, buf, sizeof(buf))) return;
+    hanzLog("STORAGE_ID %s id='%s'", where, buf);
+}
+
+static bool hanzResourceUnlimited(void *itemId) {
+    if (itemId == NULL) return false;
+    if (ShopFreeToggle.value && hanzItemIdIsCurrency(itemId)) {
+        hanzMark("ShopFree");
+        return true;
+    }
+    if (MoneyToggle.value && (hanzItemIdContains(itemId, "money") ||
+                              hanzItemIdContains(itemId, "cash") ||
+                              hanzItemIdContains(itemId, "gold"))) {
+        hanzMark("Money");
+        return true;
+    }
+    if (GemsToggle.value && (hanzItemIdContains(itemId, "gem") ||
+                             hanzItemIdContains(itemId, "coin") ||
+                             hanzItemIdContains(itemId, "token"))) {
+        hanzMark("Gems");
+        return true;
+    }
+    if (SpToggle.value && hanzItemIdContains(itemId, "skill")) {
+        hanzMark("SkillPoints");
+        return true;
+    }
+    if (LevelToggle.value && (hanzItemIdContains(itemId, "level") ||
+                              hanzItemIdContains(itemId, "lvl"))) {
+        hanzMark("Level");
+        return true;
+    }
+    if ((ExpToggle.value || RewardExpToggle.value) &&
+        (hanzItemIdContains(itemId, "exp") || hanzItemIdContains(itemId, "xp"))) {
+        hanzMark("Exp");
+        return true;
+    }
+    return false;
+}
 
 float (*old_Fire)(void *instance);
 float Fire(void *instance) {
@@ -310,6 +425,53 @@ bool SkipAim(void *instance) {
     return old_SkipAim(instance);
 }
 
+int (*old_GetItemCount)(void *instance, void *itemId);
+int GetItemCount(void *instance, void *itemId) {
+    if (instance != NULL && hanzResourceUnlimited(itemId)) {
+        hanzLogItemIdOnce("GetItemCount", itemId);
+        return 999999999;
+    }
+    return old_GetItemCount(instance, itemId);
+}
+
+void (*old_SetItemCount)(void *instance, void *itemId, int newCount, void *track, bool forceSave);
+void SetItemCount(void *instance, void *itemId, int newCount, void *track, bool forceSave) {
+    if (instance != NULL && hanzResourceUnlimited(itemId)) {
+        hanzLogItemIdOnce("SetItemCount", itemId);
+        newCount = 999999999;
+    }
+    old_SetItemCount(instance, itemId, newCount, track, forceSave);
+}
+
+void (*old_ChangeItemCount)(void *instance, void *itemId, int amount, void *track, bool forceSave);
+void ChangeItemCount(void *instance, void *itemId, int amount, void *track, bool forceSave) {
+    if (instance != NULL && amount < 0 && hanzResourceUnlimited(itemId)) {
+        hanzLogItemIdOnce("ChangeItemCount", itemId);
+        amount = 0;
+    }
+    old_ChangeItemCount(instance, itemId, amount, track, forceSave);
+}
+
+bool (*old_IsItemBought)(void *instance, void *itemId);
+bool IsItemBought(void *instance, void *itemId) {
+    if (instance != NULL && itemId != NULL && ShopFreeToggle.value && !hanzItemIdIsCurrency(itemId)) {
+        hanzMark("ShopFree");
+        hanzLogItemIdOnce("IsItemBought", itemId);
+        return true;
+    }
+    return old_IsItemBought(instance, itemId);
+}
+
+bool (*old_IsItemUnlocked)(void *instance, void *itemId);
+bool IsItemUnlocked(void *instance, void *itemId) {
+    if (instance != NULL && itemId != NULL && ShopFreeToggle.value && !hanzItemIdIsCurrency(itemId)) {
+        hanzMark("ShopFree");
+        hanzLogItemIdOnce("IsItemUnlocked", itemId);
+        return true;
+    }
+    return old_IsItemUnlocked(instance, itemId);
+}
+
 static void hanzLogHookSymbols() {
     struct HanzHookSymbol {
         const char *name;
@@ -355,6 +517,11 @@ static void hanzLogHookSymbols() {
         {"DriveUnderwater", (void *) DriveUnderwater},
         {"CriminalStars", (void *) CriminalStars},
         {"SkipAim", (void *) SkipAim},
+        {"GetItemCount", (void *) GetItemCount},
+        {"SetItemCount", (void *) SetItemCount},
+        {"ChangeItemCount", (void *) ChangeItemCount},
+        {"IsItemBought", (void *) IsItemBought},
+        {"IsItemUnlocked", (void *) IsItemUnlocked},
     };
 
     for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); i++) {
@@ -416,6 +583,11 @@ void *hack_thread(void *) {
     HOOK_LIB("libil2cpp.so", "0x24821C4", DriveUnderwater, old_DriveUnderwater);
     HOOK_LIB("libil2cpp.so", "0x259A7C8", CriminalStars, old_CriminalStars);
     HOOK_LIB("libil2cpp.so", "0x25AD55C", SkipAim, old_SkipAim);
+    HOOK_LIB("libil2cpp.so", "0x284BD24", GetItemCount, old_GetItemCount);
+    HOOK_LIB("libil2cpp.so", "0x284B94C", SetItemCount, old_SetItemCount);
+    HOOK_LIB("libil2cpp.so", "0x284C37C", ChangeItemCount, old_ChangeItemCount);
+    HOOK_LIB("libil2cpp.so", "0x284BD0C", IsItemBought, old_IsItemBought);
+    HOOK_LIB("libil2cpp.so", "0x284BE28", IsItemUnlocked, old_IsItemUnlocked);
     LOGI(OBFUSCATE("HanzMod hooks installed"));
     hanzLog("HOOKS_DONE");
 #endif
@@ -460,7 +632,8 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
         OBFUSCATE("TabAdd__2__21_Toggle_Pedestrians Do Not Shoot"),
         OBFUSCATE("TabAdd__2__24_Toggle_Friends God Mode"),
         OBFUSCATE("TabAdd__2__25_Toggle_Drive Underwater"),
-        OBFUSCATE("TabAdd__2__26_Toggle_Police Stars")
+        OBFUSCATE("TabAdd__2__26_Toggle_Police Stars"),
+        OBFUSCATE("TabAdd__2__28_Toggle_Free Shop (Unlock All)")
     };
 
     int Total_Feature = (sizeof(features) / sizeof(features[0]));
@@ -517,11 +690,12 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
         case 25: DriveUnderwaterToggle = boolean; break;
         case 26: PoliceStarsToggle = boolean; break;
         case 27: FeetToggle = boolean; break;
+        case 28: ShopFreeToggle = boolean; break;
     }
     hanzLog("STATE fire=%d prec=%d ammo=%d dmg=%d reload=%d expl=%d sp=%d level=%d exp=%d score=%d "
             "heli=%d ghost=%d armor=%d stamina=%d gems=%d money=%d rmPolice=%d rewardExp=%d god=%d "
             "speed=%d jump=%d noShoot=%d rico=%d underwater=%d friendsGod=%d driveUnderwater=%d "
-            "stars=%d feet=%d",
+            "stars=%d feet=%d shopFree=%d",
             (int) FireToggle.value, (int) PrecisionToggle.value, (int) AmmoToggle.value,
             (int) DamageToggle.value, (int) ReloadToggle.value, (int) ExplosiveToggle.value,
             (int) SpToggle.value, (int) LevelToggle.value, (int) ExpToggle.value,
@@ -530,7 +704,8 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
             (int) MoneyToggle.value, (int) RemovePoliceToggle.value, (int) RewardExpToggle.value,
             (int) GodToggle.value, SpeedValue, JumpValue, (int) NoShootToggle.value,
             (int) RicoToggle.value, (int) UnderwaterToggle.value, (int) FriendsGodToggle.value,
-            (int) DriveUnderwaterToggle.value, (int) PoliceStarsToggle.value, (int) FeetToggle.value);
+            (int) DriveUnderwaterToggle.value, (int) PoliceStarsToggle.value, (int) FeetToggle.value,
+            (int) ShopFreeToggle.value);
 }
 
 __attribute__((constructor))
