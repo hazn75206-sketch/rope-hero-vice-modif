@@ -24,6 +24,7 @@ public class EspOverlayView extends View {
     private final float[] data = new float[HEADER + MAX_ENTITIES * ENTITY];
     private final Paint linePaint = new Paint();
     private final Paint boxPaint = new Paint();
+    private final Paint vehiclePaint = new Paint();
     private final Paint skeletonPaint = new Paint();
     private final Paint healthBgPaint = new Paint();
     private final Paint healthPaint = new Paint();
@@ -40,6 +41,7 @@ public class EspOverlayView extends View {
         float density = getResources().getDisplayMetrics().density;
         initStroke(linePaint, Color.parseColor("#FFFF453A"), 2.2f * density);
         initStroke(boxPaint, Color.parseColor("#FF64D2FF"), 2.0f * density);
+        initStroke(vehiclePaint, Color.parseColor("#FFFF9F0A"), 2.2f * density);
         initStroke(skeletonPaint, Color.parseColor("#FFFFD60A"), 1.8f * density);
         initStroke(fovPaint, Color.parseColor("#80FFFFFF"), 1.8f * density);
         initStroke(lockPaint, Color.parseColor("#FFFF453A"), 2.4f * density);
@@ -93,6 +95,10 @@ public class EspOverlayView extends View {
         int flags = (int) data[8];
         float screenW = data[6] > 0f ? data[6] : getWidth();
         float screenH = data[7] > 0f ? data[7] : getHeight();
+        float lineStart = data[10];
+        if (lineStart < 0f) lineStart = 0f;
+        if (lineStart > 100f) lineStart = 100f;
+        float lineStartY = screenH * (1.0f - lineStart / 100.0f);
         int drawFlags = flags & 15;
         int aimFlags = flags & 48;
 
@@ -137,16 +143,17 @@ public class EspOverlayView extends View {
             if (bottomY - topY < 4f) bottomY = topY + 4f;
             float centerX = (headX + feetX) * 0.5f;
             float boxH = bottomY - topY;
-            float boxW = Math.max(12f * density, boxH * 0.46f);
+            boolean vehicle = (entityFlags & 4) != 0;
+            float boxW = Math.max(12f * density, boxH * (vehicle ? 0.95f : 0.46f));
             float left = centerX - boxW * 0.5f;
             float right = centerX + boxW * 0.5f;
             boolean locked = (entityFlags & 2) != 0;
 
             if ((drawFlags & 1) != 0) {
-                canvas.drawLine(screenW * 0.5f, screenH, centerX, bottomY, linePaint);
+                canvas.drawLine(screenW * 0.5f, lineStartY, centerX, bottomY, linePaint);
             }
             if ((drawFlags & 2) != 0) {
-                canvas.drawRect(left, topY, right, bottomY, locked ? lockPaint : boxPaint);
+                canvas.drawRect(left, topY, right, bottomY, locked ? lockPaint : (vehicle ? vehiclePaint : boxPaint));
             }
             if ((drawFlags & 4) != 0) {
                 float ratio = hp;
@@ -159,7 +166,7 @@ public class EspOverlayView extends View {
                     canvas.drawRect(bx, bottomY - boxH * ratio, bx + barW, bottomY, healthPaint);
                 }
             }
-            if ((drawFlags & 8) != 0) {
+            if ((drawFlags & 8) != 0 && !vehicle) {
                 drawSkeleton(canvas, base + 8, screenW, screenH);
             }
         }

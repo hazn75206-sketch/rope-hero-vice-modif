@@ -580,7 +580,8 @@ public class Menu {
                     Switch(linearLayout, featNum, strSplit[1], switchedOn);
                     break;
                 case "SeekBar":
-                    SeekBar(linearLayout, featNum, strSplit[1], Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3]));
+                    SeekBar(linearLayout, featNum, strSplit[1], Integer.parseInt(strSplit[2]), Integer.parseInt(strSplit[3]),
+                            strSplit.length > 4 ? Integer.parseInt(strSplit[4]) : Integer.parseInt(strSplit[2]));
                     break;
                 case "Button":
                     Button(linearLayout, featNum, strSplit[1]);
@@ -721,10 +722,11 @@ public class Menu {
         linLayout.addView(switchR);
     }
 
-    private void SeekBar(LinearLayout linLayout, final int featNum, final String featName, final int min, int max) {
+    private void SeekBar(LinearLayout linLayout, final int featNum, final String featName, final int min, final int max, final int defaultVal) {
         int loadedProg = Preferences.loadPrefInt(featName, featNum);
         if (loadedProg == 0) {
-            Preferences.changeFeatureInt(featName, featNum, min);
+            loadedProg = defaultVal;
+            Preferences.changeFeatureInt(featName, featNum, defaultVal);
         }
         LinearLayout linearLayout = new LinearLayout(getContext);
         linearLayout.setPadding(10, 5, 0, 5);
@@ -732,7 +734,7 @@ public class Menu {
         linearLayout.setGravity(Gravity.CENTER);
 
         final TextView textView = new TextView(getContext);
-        textView.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + ((loadedProg == 0) ? min : loadedProg)));
+        textView.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + loadedProg));
         textView.setTextColor(TEXT_COLOR_2);
 
         SeekBar seekBar = new SeekBar(getContext);
@@ -740,7 +742,7 @@ public class Menu {
         seekBar.setMax(max);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             seekBar.setMin(min); //setMin for Oreo and above
-        seekBar.setProgress((loadedProg == 0) ? min : loadedProg);
+        seekBar.setProgress(loadedProg);
         seekBar.getThumb().setColorFilter(SeekBarColor, PorterDuff.Mode.SRC_ATOP);
         seekBar.getProgressDrawable().setColorFilter(SeekBarProgressColor, PorterDuff.Mode.SRC_ATOP);
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
