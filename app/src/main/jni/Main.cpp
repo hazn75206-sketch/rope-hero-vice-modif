@@ -607,6 +607,23 @@ static bool hanzSeatsOccupied(void *seats, bool *known) {
     return true;
 }
 
+static bool hanzSeatsOccupiedEither(void *seatsA, void *seatsB, bool *known) {
+    if (known) *known = false;
+    bool knownA = false;
+    bool knownB = false;
+    bool occupiedA = hanzSeatsOccupied(seatsA, &knownA);
+    bool occupiedB = hanzSeatsOccupied(seatsB, &knownB);
+    if ((knownA && occupiedA) || (knownB && occupiedB)) {
+        if (known) *known = true;
+        return true;
+    }
+    if (knownA || knownB) {
+        if (known) *known = true;
+        return false;
+    }
+    return true;
+}
+
 static const int HANZ_AMMO_TOP = 999999;
 static const int HANZ_AMMO_LOW = 1000;
 
@@ -827,11 +844,11 @@ static void hanzSteerProjectile(void *projectile) {
     float baseSpeed = hanzProjectileBaseSpeed(projectile, currentSpeed > 0.01f ? currentSpeed : 1.0f);
     float scale = (float) BulletSpeedValue / 100.0f;
     if (!hanzFinite(scale) || scale <= 0.0f) scale = 1.0f;
-    if (scale < 0.25f) scale = 0.25f;
-    if (scale > 3.0f) scale = 3.0f;
+    if (scale < 0.01f) scale = 0.01f;
+    if (scale > 10.0f) scale = 10.0f;
     float targetSpeed = baseSpeed * scale;
-    if (!hanzFinite(targetSpeed) || targetSpeed < 1.0f) targetSpeed = 1.0f;
-    if (targetSpeed > 1000.0f) targetSpeed = 1000.0f;
+    if (!hanzFinite(targetSpeed) || targetSpeed < 0.05f) targetSpeed = 0.05f;
+    if (targetSpeed > 5000.0f) targetSpeed = 5000.0f;
 
     if (wantHoming) {
         HanzVec3 pos = hanz_fn<HanzVec3 (*)(void *)>(0x4A3D900ULL)(rb);
@@ -1007,7 +1024,8 @@ static void hanzUpdateGameState() {
     float checkW = sw > 0 ? (float) sw : 1920.0f;
     float checkH = sh > 0 ? (float) sh : 1080.0f;
 
-    if (TargetVehiclesToggle.value) {
+    auto hanzScanVehicleTargets = [&]() {
+        if (!TargetVehiclesToggle.value) return;
         if (g_traffic_manager != NULL && !hanzUnityObjAlive(g_traffic_manager)) g_traffic_manager = NULL;
         if (g_smart_car_manager != NULL && !hanzUnityObjAlive(g_smart_car_manager)) g_smart_car_manager = NULL;
         if (g_smart_heli_manager != NULL && !hanzUnityObjAlive(g_smart_heli_manager)) g_smart_heli_manager = NULL;
@@ -1018,13 +1036,14 @@ static void hanzUpdateGameState() {
             int listOffset;
             int statusOffset;
             int presenterOffset;
+            int npcPresentersOffset;
             bool isHeli;
         };
         HanzVehicleManagerSpec vehicleManagers[4] = {
-            {g_traffic_manager, 0x20, 0x88, 0x98, false},
-            {g_smart_car_manager, 0x28, 0x10, 0x18, false},
-            {g_smart_heli_manager, 0x20, 0x10, 0x18, true},
-            {g_special_vehicle_manager, 0x28, 0x10, 0x18, false}
+            {g_traffic_manager, 0x20, 0x88, 0x98, 0x58, false},
+            {g_smart_car_manager, 0x28, 0x10, 0x18, 0x48, false},
+            {g_smart_heli_manager, 0x20, 0x10, 0x18, 0x50, true},
+            {g_special_vehicle_manager, 0x28, 0x10, 0x18, -1, false}
         };
         for (int m = 0; m < 4 && targetCount < 96; m++) {
             void *vehicleManager = vehicleManagers[m].manager;
@@ -1049,8 +1068,13 @@ static void hanzUpdateGameState() {
                 float hp = *reinterpret_cast<float *>(reinterpret_cast<uint8_t *>(status) + 0x9C);
                 if (!hanzFinite(hp) || hp <= 0.01f) continue;
                 void *seats = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(status) + 0x90);
+                void *npcPresenters = NULL;
+                if (vehicleManagers[m].npcPresentersOffset >= 0) {
+                    npcPresenters = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(container) +
+                                                              vehicleManagers[m].npcPresentersOffset);
+                }
                 bool occupancyKnown = false;
-                bool occupied = hanzSeatsOccupied(seats, &occupancyKnown);
+                bool occupied = hanzSeatsOccupiedEither(seats, npcPresenters, &occupancyKnown);
                 if (occupancyKnown && !occupied) {
                     vehicleEmptySkipped++;
                     continue;
@@ -1105,9 +1129,9 @@ static void hanzUpdateGameState() {
                 vehicleCount++;
             }
         }
-    }
+    };
 
-    for (int i = 0; i < size && targetCount < 96; i++) {
+    for (int i = 0; i < size && targetCount < 64; i++) {
         uint8_t *entry = data + (size_t) i * 0x28;
         int id = *reinterpret_cast<int *>(entry);
         void *transform = *reinterpret_cast<void **>(entry + 0x8);
@@ -1205,6 +1229,8 @@ static void hanzUpdateGameState() {
         t.onScreen = headOk && feetOk && hanzOnScreen(shv.x, shv.y, checkW, checkH) &&
                      hanzOnScreen(sfv.x, sfv.y, checkW, checkH);
     }
+
+    hanzScanVehicleTargets();
 
     if (diag) {
         lastDiagNs = nowNs;
@@ -1411,6 +1437,14 @@ void GameWheelPostResolved(void *instance) {
     }
 }
 
+void (*old_GameWheelSetBlockStatus)(void *instance, bool blocked);
+void GameWheelSetBlockStatus(void *instance, bool blocked) {
+    old_GameWheelSetBlockStatus(instance, true);
+    if (hanzPtrOk(instance)) {
+        *reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(instance) + 0xAC) = 1;
+    }
+}
+
 void (*old_GameWheelOpenPanel)(void *instance);
 void GameWheelOpenPanel(void *instance) {
     hanzMark("NoLuckySpin");
@@ -1519,6 +1553,7 @@ static void hanzLogHookSymbols() {
         {"NaxeexAdsToggleBanner", (void *) NaxeexAdsToggleBanner},
         {"NaxeexAdsShowInterstitial", (void *) NaxeexAdsShowInterstitial},
         {"GameWheelPostResolved", (void *) GameWheelPostResolved},
+        {"GameWheelSetBlockStatus", (void *) GameWheelSetBlockStatus},
         {"GameWheelOpenPanel", (void *) GameWheelOpenPanel},
         {"ExplosiveBulletType", (void *) ExplosiveBulletType},
         {"NpcLateUpdate", (void *) NpcLateUpdate},
@@ -1610,6 +1645,7 @@ void *hack_thread(void *) {
     HOOK_LIB("libil2cpp.so", "0x23CBBDC", NaxeexAdsToggleBanner, old_NaxeexAdsToggleBanner);
     HOOK_LIB("libil2cpp.so", "0x23CBEE4", NaxeexAdsShowInterstitial, old_NaxeexAdsShowInterstitial);
     HOOK_LIB("libil2cpp.so", "0x239568C", GameWheelPostResolved, old_GameWheelPostResolved);
+    HOOK_LIB("libil2cpp.so", "0x2395EB0", GameWheelSetBlockStatus, old_GameWheelSetBlockStatus);
     HOOK_LIB("libil2cpp.so", "0x2396A44", GameWheelOpenPanel, old_GameWheelOpenPanel);
     HOOK_LIB("libil2cpp.so", "0x25AD444", ExplosiveBulletType, old_ExplosiveBulletType);
     HOOK_LIB("libil2cpp.so", "0x264F6E4", NpcLateUpdate, old_NpcLateUpdate);
@@ -1671,7 +1707,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
         OBFUSCATE("TabAdd__3__37_SeekBar_FOV Radius_150_800"),
         OBFUSCATE("TabAdd__3__38_SeekBar_Aim Range_50_300"),
         OBFUSCATE("TabAdd__3__39_SeekBar_ESP Line Start (0=Bawah 100=Atas)_0_100"),
-        OBFUSCATE("TabAdd__3__40_SeekBar_Bullet Speed_25_300_100"),
+        OBFUSCATE("TabAdd__3__40_InputValue_1000_Bullet Speed"),
         OBFUSCATE("TabAdd__3__41_Toggle_Target Vehicles"),
         OBFUSCATE("TabAdd__3__35_Toggle_Bullet Homing"),
         OBFUSCATE("TabAdd__3__36_Toggle_Bullet Explosion")
@@ -1747,8 +1783,8 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj,
             EspLineStartValue = value;
             break;
         case 40:
-            if (value < 25) value = 25;
-            if (value > 300) value = 300;
+            if (value < 1) value = 1;
+            if (value > 1000) value = 1000;
             BulletSpeedValue = value;
             break;
         case 41: TargetVehiclesToggle = boolean; break;
@@ -1829,4 +1865,3 @@ JNI_OnLoad(JavaVM *vm, void *reserved) {
     if (RegisterMain(env) != JNI_OK) return JNI_ERR;
     return JNI_VERSION_1_6;
 }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     

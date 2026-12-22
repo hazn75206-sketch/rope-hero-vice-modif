@@ -895,8 +895,15 @@ public class Menu {
         layoutParams.setMargins(7, 5, 7, 5);
 
         final Button button = new Button(getContext);
-        int num = Preferences.loadPrefInt(featName, featNum);
-        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + ((num == 0) ? 1 : num) + "</font>"));
+        int num;
+        if (featNum == 40) {
+            num = 100;
+            Preferences.changeFeatureInt(featName, featNum, num);
+        } else {
+            num = Preferences.loadPrefInt(featName, featNum);
+        }
+        final int shownNum = (num == 0) ? 1 : num;
+        button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + shownNum + "</font>"));
         button.setAllCaps(false);
         button.setLayoutParams(layoutParams);
         button.setBackgroundColor(BTN_COLOR);
@@ -906,8 +913,13 @@ public class Menu {
 				public void onClick(View view) {
 					AlertDialog.Builder alertName = new AlertDialog.Builder(getContext);
 					final EditText editText = new EditText(getContext);
-					if (maxValue != 0)
+					if (featNum == 40) {
+						editText.setHint("1 - 1000 (default 100)");
+						editText.setText(String.valueOf(shownNum));
+						editText.setSelection(editText.getText().length());
+					} else if (maxValue != 0) {
 						editText.setHint("Max value: " + maxValue);
+					}
 					editText.setInputType(InputType.TYPE_CLASS_NUMBER);
 					editText.setKeyListener(DigitsKeyListener.getInstance("0123456789-"));
 					InputFilter[] FilterArray = new InputFilter[1];
@@ -926,7 +938,7 @@ public class Menu {
 						});
 					editText.requestFocus();
 
-					alertName.setTitle("Input number");
+					alertName.setTitle(featNum == 40 ? "Bullet Speed (%)" : "Input number");
 					alertName.setView(editText);
 					LinearLayout layoutName = new LinearLayout(getContext);
 					layoutName.setOrientation(LinearLayout.VERTICAL);
@@ -935,16 +947,31 @@ public class Menu {
 
 					alertName.setPositiveButton("OK", new DialogInterface.OnClickListener() {
 							public void onClick(DialogInterface dialog, int whichButton) {
+								String raw = editText.getText().toString().trim();
 								int num;
-								try {
-									num = Integer.parseInt(TextUtils.isEmpty(editText.getText().toString()) ? "0" : editText.getText().toString());
-									if (maxValue != 0 && num >= maxValue)
-										num = maxValue;
-								} catch (NumberFormatException ex) {
-									if (maxValue != 0)
-										num = maxValue;
-									else
-										num = 2147483640;
+								if (featNum == 40) {
+									if (raw.isEmpty()) {
+										num = 100;
+									} else {
+										try {
+											num = Integer.parseInt(raw);
+										} catch (NumberFormatException ex) {
+											num = 1000;
+										}
+									}
+									if (num < 1) num = 1;
+									if (num > 1000) num = 1000;
+								} else {
+									try {
+										num = Integer.parseInt(TextUtils.isEmpty(raw) ? "0" : raw);
+										if (maxValue != 0 && num >= maxValue)
+											num = maxValue;
+									} catch (NumberFormatException ex) {
+										if (maxValue != 0)
+											num = maxValue;
+										else
+											num = 2147483640;
+									}
 								}
 
 								button.setText(Html.fromHtml(featName + ": <font color='" + NumberTxtColor + "'>" + num + "</font>"));
@@ -962,13 +989,16 @@ public class Menu {
 							}
 						});
 
+					AlertDialog dialog;
 					if (overlayRequired) {
-						AlertDialog dialog = alertName.create(); // display the dialog
+						dialog = alertName.create(); // display the dialog
 						dialog.getWindow().setType(Build.VERSION.SDK_INT >= 26 ? 2038 : 2002);
 						dialog.show();
 					} else {
-						alertName.show();
+						dialog = alertName.show();
 					}
+					dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+					editText.requestFocus();
 				}
 			});
 
